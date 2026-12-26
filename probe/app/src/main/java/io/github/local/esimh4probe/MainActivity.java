@@ -910,6 +910,39 @@ public final class MainActivity extends Activity {
         void onSuccess(String stdout);
     }
 
+    private static final String NO_MODULE_MARKER = "__ESIM_H4_NO_MODULE__";
+
+    private static String drainStreamQuietly(java.io.InputStream in) {
+        try {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean probeSuRootAccess() {
+        try {
+            java.lang.Process p = new ProcessBuilder("su", "-c", "id")
+                    .redirectErrorStream(true)
+                    .start();
+            final StringBuilder buf = new StringBuilder();
+            Thread reader = new Thread(() -> buf.append(drainStreamQuietly(p.getInputStream())), "EsimH4-SuProbe");
+            reader.setDaemon(true);
+            reader.start();
+            if (!p.waitFor(5, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            try {
+                reader.join(1000);
+            } catch (InterruptedException ignored) {
+            }
+            return p.exitValue() == 0 && buf.toString().contains("uid=0");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void runRootSwitchAction(
             M3Ui.M3Switch sw,
             M3Ui.SwitchRow ownerRow,
@@ -919,32 +952,81 @@ public final class MainActivity extends Activity {
         setBusy(true);
         sw.setEnabled(false);
         IO_EXEC.execute(() -> {
-            StringBuilder cmd = new StringBuilder("sh ").append(ACTION_SCRIPT);
+            StringBuilder cmd = new StringBuilder();
+            cmd.append("if [ ! -f ").append(ACTION_SCRIPT).append(" ]; then echo ")
+                    .append(NO_MODULE_MARKER).append("; exit 127; fi; sh ").append(ACTION_SCRIPT);
             for (String a : args) {
                 cmd.append(' ').append(a);
             }
             boolean rootOk = false;
+            boolean timedOut = false;
+            int exitCode = -1;
             String outText = "";
+            String execErr = "";
             try {
                 java.lang.Process p = new ProcessBuilder("su", "-c", cmd.toString())
                         .redirectErrorStream(true)
                         .start();
-                if (p.waitFor(25, TimeUnit.SECONDS)) {
-                    outText = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                    rootOk = (p.exitValue() == 0);
+                final StringBuilder buf = new StringBuilder();
+                Thread reader = new Thread(() -> buf.append(drainStreamQuietly(p.getInputStream())), "EsimH4-ActionOut");
+                reader.setDaemon(true);
+                reader.start();
+                if (p.waitFor(30, TimeUnit.SECONDS)) {
+                    exitCode = p.exitValue();
+                    try {
+                        reader.join(2000);
+                    } catch (InterruptedException ignored) {
+                    }
+                    outText = buf.toString().trim();
+                    rootOk = (exitCode == 0);
                 } else {
+                    timedOut = true;
                     p.destroyForcibly();
+                    try {
+                        reader.join(500);
+                    } catch (InterruptedException ignored) {
+                    }
+                    outText = buf.toString().trim();
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                execErr = t.getClass().getSimpleName() + (t.getMessage() != null ? (": " + t.getMessage()) : "");
             }
             final boolean success = rootOk;
+            final boolean finalTimedOut = timedOut;
+            final int finalExitCode = exitCode;
             final String finalOut = outText;
+            final String finalErr = execErr;
+            final boolean moduleMissing = !success && finalOut.contains(NO_MODULE_MARKER);
+            final boolean hasSu = success || moduleMissing || finalTimedOut || probeSuRootAccess();
             runOnUiThread(() -> {
                 setBusy(false);
                 sw.setEnabled(true);
                 if (!success) {
                     setSwitchSilently(sw, ownerRow, !desiredState);
-                    showRootPermissionDialog();
+                    if (moduleMissing) {
+                        showInfoDialog(
+                                "尚未刷入底层模块",
+                                "已成功获取 Root 权限，但未找到底层模块脚本：\n"
+                                        + ACTION_SCRIPT
+                                        + "\n\n请在 KernelSU / SukiSU Ultra / Magisk / APatch 中刷入完整的 XiaomiEsimLPA-HyperOS4-"
+                                        + ProbeInspector.MODULE_VERSION
+                                        + ".zip 模块并重启后再操作。");
+                    } else if (finalTimedOut) {
+                        String detail = finalOut.isEmpty() ? "（无输出）" : finalOut;
+                        showInfoDialog(
+                                "底层操作超时（30 秒）",
+                                "Root 脚本执行超过 30 秒未返回，请稍后刷新诊断或在 Root 管理器中手动执行模块「操作（Action）」。\n\n输出：\n" + detail);
+                    } else if (!hasSu) {
+                        showRootPermissionDialog();
+                    } else {
+                        String detail = !finalOut.isEmpty() ? finalOut : (!finalErr.isEmpty() ? finalErr : "（无输出）");
+                        if (detail.length() > 800) {
+                            detail = detail.substring(detail.length() - 800);
+                        }
+                        showInfoDialog(
+                                "模块脚本执行失败（退出码 " + finalExitCode + "）",
+                                "Root 权限正常，但执行 action.sh 返回错误。\n\n输出：\n" + detail);
+                    }
                 } else {
                     callback.onSuccess(finalOut);
                 }

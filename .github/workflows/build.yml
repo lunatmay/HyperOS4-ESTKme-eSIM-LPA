@@ -1,0 +1,67 @@
+name: Build & Release HyperOS 4 eSIM LPA Module
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Ensure Android SDK platform 36
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Build compat & tester APKs
+        run: gradle -p probe clean assembleDebug --no-daemon
+
+      - name: Package KernelSU / Magisk / APatch module
+        run: python3 build_module.py --output-dir outputs
+
+      - name: Validate and finalize release artifacts
+        run: python3 finalize_release.py --output-dir outputs
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: XiaomiEsimLPA-HyperOS4-${{ github.ref_name }}
+          path: |
+            outputs/XiaomiEsimLPA-HyperOS4-*.zip
+            outputs/Xiaomi-eSIM-Compat-*.apk
+            outputs/Xiaomi-eSIM-Tester-*.apk
+            outputs/SHA256SUMS.txt
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            outputs/XiaomiEsimLPA-HyperOS4-*.zip
+            outputs/Xiaomi-eSIM-Compat-*.apk
+            outputs/Xiaomi-eSIM-Tester-*.apk
+            outputs/SHA256SUMS.txt

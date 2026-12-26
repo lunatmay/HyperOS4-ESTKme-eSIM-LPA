@@ -1,7 +1,7 @@
 # 小米 HyperOS 4 可插拔实体 eSIM（ESTKme / 小白卡 / 9eSIM 等）系统级适配与桥接方案
-# HyperOS 4 Removable Physical eSIM (ESTKme / EasyEUICC-Compatible) Adaptation (`v0.6.1`)
+# HyperOS 4 Removable Physical eSIM (ESTKme / EasyEUICC-Compatible) Adaptation (`v0.7.0`)
 
-[![Version](https://img.shields.io/badge/Version-v0.6.1-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/Version-v0.7.0-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Platform-HyperOS%204%20%7C%20Android%2015--17%20(SDK%2035%2B)-green.svg)]()
 [![Hardware](https://img.shields.io/badge/SIM2-ESTKme%20%7C%20Xiaobai%20%7C%209eSIM%20%7C%20Xesim-orange.svg)]()
@@ -12,7 +12,7 @@
 ## 目录 / Table of Contents
 
 - [中文说明文档](#中文说明文档)
-  - [项目概览与 v0.6.1 更新亮点](#项目概览与-v061-更新亮点)
+  - [项目概览与 v0.7.0 更新亮点](#项目概览与-v070-更新亮点)
   - [⚠️ KernelSU / SukiSU 用户必读：元模块选型与 umount 免疫机制](#️-kernelsu--sukisu-用户必读元模块选型与-umount-免疫机制)
   - [Material 3 控制中心与 7 项功能开关说明](#material-3-控制中心与-7-项功能开关说明)
   - [实体 eSIM 卡适配核心原理](#实体-esim-卡适配核心原理)
@@ -25,7 +25,7 @@
   - [安全须知与免责声明](#安全须知与免责声明)
   - [开源协议与参与贡献](#开源协议与参与贡献)
 - [English Documentation](#english-documentation)
-  - [Overview & What's New in v0.6.1](#overview--whats-new-in-v061)
+  - [Overview & What's New in v0.7.0](#overview--whats-new-in-v070)
   - [⚠️ KernelSU / SukiSU Metamodule Selection & umount Immunity](#️-kernelsu--sukisu-metamodule-selection--umount-immunity)
   - [Material Design 3 Control Panel & Feature Switches](#material-design-3-control-panel--feature-switches)
   - [Core Adaptation Principles](#core-adaptation-principles)
@@ -39,9 +39,20 @@
 
 # 中文说明文档
 
-## 项目概览与 `v0.6.1` 更新亮点
+## 项目概览与 `v0.7.0` 更新亮点
 
-**小米 HyperOS 4 可插拔实体 eSIM 适配与桥接方案（`v0.6.1`）** 是一套面向 Xiaomi / REDMI 澎湃 HyperOS 4（Android 15 / 16 / 17，API 35+）的开源系统级兼容层与桥接模块，专门解决各类符合 **GSMA SGP.22 标准的可插拔实体 eUICC 卡**（支持 EasyEUICC 的 **ESTKme、小白卡、携程/JoyTel 白卡、9eSIM、Xesim、5ber** 等，含零套餐全新空白卡）在国行双实体卡槽小米/红米机型上无法直接使用小米官方系统原生 LPA 写卡与管理套餐的难题。
+**小米 HyperOS 4 可插拔实体 eSIM 适配与桥接方案（`v0.7.0`）** 是一套面向 Xiaomi / REDMI 澎湃 HyperOS 4（Android 15 / 16 / 17，API 35+）的开源系统级兼容层与桥接模块，专门解决各类符合 **GSMA SGP.22 标准的可插拔实体 eUICC 卡**（支持 EasyEUICC 的 **ESTKme、小白卡、携程/JoyTel 白卡、9eSIM、Xesim、5ber** 等，含零套餐全新空白卡）在国行双实体卡槽小米/红米机型（涵盖国行 ROM 及 **国行硬件刷欧版 EEA / 国际版 ROM** 场景）上无法直接使用小米官方系统原生 LPA 写卡与管理套餐的难题。
+
+### `v0.7.0` 核心升级内容
+1. **主板板载 eUICC 硬件实测替代包名拦截（原生兼容 EEA / 国际版 ROM）**：
+   - `customize.sh` 不再仅凭系统存在 `com.miui.euicc` 就中止安装，而是调用 `Sim2Control builtin` 实测是否存在不可移除的板载 eUICC 芯片及有效板载 EID；国行硬件刷欧版 EEA / 国际版 ROM 可直接同路径覆盖挂载 `v4.1.0.1`。
+2. **LPA 版本精准校验与 `package_cache` 自动清理**：
+   - `post-fs-data.sh` 跟踪挂载模式并在 `on <-> off` 切换及卸载时自动清理 `/data/system/package_cache` 中 `MIUIEsimLPA*` 缓存，彻底避免欧版 `5.1.2.1 <-> 4.1.0.1` 版本切换导致的资源 ID 错乱。
+   - `action.sh`、`service.sh` 与 `ProbeInspector` 同步校验 `versionCode=4101`，避免把未覆盖的欧版原生 `5.1.2.1` 误判为已生效；挂载失败时自动还原 `is_enable_esim_for_user` 提供 Fail-Safe 保护。
+3. **精准区分 Root 权限、缺失模块与脚本异常**：
+   - 重构 `MainActivity.runRootSwitchAction()`，明确区分「已获 Root 但未刷底层模块 zip」「Root 权限未授予」「脚本超时（30 秒）」与「脚本非零退出码（附真实错误输出）」，彻底修复已授 Root 仍误报「需要授予 Root 控制权限」的问题。
+4. **GitHub Actions 自动构建与 NoMount 元模块支持**：
+   - 内置 `.github/workflows/build.yml` 自动构建发布工作流，完整兼容 `Hybrid Mount`、`meta-overlayfs` 与 `NoMount`。
 
 ### `v0.6.1` / `v0.6.0` 核心升级内容
 1. **免 Root 一键直达小米原生 eSIM 管理页修复（`v0.6.1`）**：
@@ -202,9 +213,19 @@ python finalize_release.py
 
 # English Documentation
 
-## Overview & What's New in `v0.6.1`
+## Overview & What's New in `v0.7.0`
 
-**HyperOS 4 Removable Physical eSIM Adaptation (`v0.6.1`)** is a clean-room system compatibility and bridging module for Xiaomi and REDMI smartphones running **Xiaomi HyperOS 4 (Android 15 / 16 / 17, SDK 35+)**. It bridges **GSMA SGP.22 removable eUICC cards** in **physical SIM Slot 2** (**ESTKme, Xiaobai, Ctrip/JoyTel, 9eSIM, Xesim, 5ber**, including brand-new zero-profile cards) directly to Xiaomi's unmodified stock LPA (`MIUIEsimLPA.apk` v4.1.0.1).
+**HyperOS 4 Removable Physical eSIM Adaptation (`v0.7.0`)** is a clean-room system compatibility and bridging module for Xiaomi and REDMI smartphones running **Xiaomi HyperOS 4 (Android 15 / 16 / 17, SDK 35+)** (supporting both China ROM and **EEA/Global ROM on CN dual-SIM hardware**). It bridges **GSMA SGP.22 removable eUICC cards** in **physical SIM Slot 2** (**ESTKme, Xiaobai, Ctrip/JoyTel, 9eSIM, Xesim, 5ber**, including brand-new zero-profile cards) directly to Xiaomi's unmodified stock LPA (`MIUIEsimLPA.apk` v4.1.0.1).
+
+### Highlights in `v0.7.0`
+1. **Hardware Onboard-eUICC Probe (EEA / Global ROM on CN Hardware Support)**:
+   - Replaces the naive `com.miui.euicc` package-existence abort with `Sim2Control builtin` probing for a non-removable soldered eUICC chip with a valid onboard EID, allowing CN hardware running EEA/Global ROMs to overlay `MIUIEsimLPA v4.1.0.1` cleanly.
+2. **Exact LPA Version Verification (`4101`), Cache Hygiene & Mount Fail-Safe**:
+   - Automatically clears `MIUIEsimLPA*` entries in `/data/system/package_cache` whenever mount mode flips (`on <-> off` or uninstall), checks `versionCode=4101` in `action.sh` / `service.sh` / `ProbeInspector`, and restores `is_enable_esim_for_user` if mounting fails on EEA/Global ROMs.
+3. **Accurate Root / Missing-Module / Script Error Diagnostics**:
+   - Rewrites `MainActivity.runRootSwitchAction()` to drain process output without pipe deadlock and clearly distinguish missing KSU module (`action.sh` absent), timeout, true missing root permission, and non-zero script exit codes with real stdout/stderr output.
+4. **GitHub Actions CI/Release Workflow & NoMount Support**:
+   - Adds `.github/workflows/build.yml` for automated APK + module zip builds and releases, alongside `Hybrid Mount`, `meta-overlayfs`, and `NoMount` compatibility.
 
 ### Highlights in `v0.6.1` / `v0.6.0`
 1. **Direct Zero-Root Launch of Xiaomi Native eSIM Manager (`v0.6.1`)**:

@@ -1,5 +1,5 @@
 minApiVersion=101
 targetApiVersion=101
 staticScope=true
-moduleVersion=v0.6.1
-moduleVersionCode=601
+moduleVersion=v0.7.0
+moduleVersionCode=700

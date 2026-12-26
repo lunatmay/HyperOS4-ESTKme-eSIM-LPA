@@ -5,7 +5,7 @@ import shutil
 import zipfile
 
 BASE = Path(__file__).resolve().parent
-parser = argparse.ArgumentParser(description='Build Xiaomi HyperOS 4 removable eSIM module (v0.6.1)')
+parser = argparse.ArgumentParser(description='Build Xiaomi HyperOS 4 removable eSIM module (v0.7.0)')
 parser.add_argument('--output-dir', type=Path, default=BASE.parents[1] / 'outputs')
 OUT = parser.parse_args().output_dir.resolve()
 MOD = BASE / 'module'
@@ -67,10 +67,10 @@ put('system/product/etc/permissions/privapp-permissions-euicc.xml', '''<?xml ver
 
 put('module.prop', '''id=XiaomiEsimLPAHyperOS4
 name=Xiaomi eSIM LPA - HyperOS 4
-version=v0.6.1
-versionCode=601
+version=v0.7.0
+versionCode=700
 author=Local HyperOS 4 eSIM Adaptation
-description=Removable eUICC (ESTKme / Xiaobai / 9eSIM / Xesim) in SIM2 on HyperOS 4. Native eSIM feature, Xiaomi LPA v4.1.0.1, Material 3 control switches, and SukiSU/KernelSU umount immunity.
+description=Removable eUICC (ESTKme / Xiaobai / 9eSIM / Xesim) in SIM2 on HyperOS 4 (CN & EEA/Global ROM on CN hardware). Hardware onboard-eUICC probe, Xiaomi LPA v4.1.0.1 overlay, Material 3 control switches, and SukiSU/KernelSU/NoMount compatibility.
 ''')
 
 put('config', 'MODE=off\n')
@@ -80,10 +80,26 @@ MODDIR=${MODDIR:-${0%/*}}
 STATE=/data/adb/xiaomi-esim-hyperos4
 LPA_OVERLAY_APK=/product/priv-app/MIUIEsimLPA/MIUIEsimLPA.apk
 LPA_PRIV_XML=/product/etc/permissions/privapp-permissions-euicc.xml
+TARGET_LPA_VERSION_CODE=4101
 
 logmsg() {
   echo "$1"
   log -t XiaomiEsimH4 "$1"
+}
+
+clear_lpa_package_cache() {
+  find /data/system/package_cache -iname '*MIUIEsimLPA*' -exec rm -rf {} + 2>/dev/null || true
+}
+
+is_lpa_target_version() {
+  dumpsys package com.miui.euicc 2>/dev/null | grep -Eq "versionCode=${TARGET_LPA_VERSION_CODE}([^0-9]|$)"
+}
+
+has_builtin_euicc() {
+  apk_for_probe=${1:-$MODDIR/compat.apk}
+  [ -f "$apk_for_probe" ] || return 1
+  builtin_out=$(CLASSPATH="$apk_for_probe" app_process /system/bin io.github.local.esimh4probe.Sim2Control builtin 2>/dev/null)
+  echo "$builtin_out" | grep -qx 'BUILTIN_EUICC=true'
 }
 
 read_mode() {
@@ -179,7 +195,7 @@ strip_lpa_updates() {
 }
 
 sync_lpa_umount_guard() {
-  [ -f "$LPA_OVERLAY_APK" ] && [ -f "$LPA_PRIV_XML" ] && is_lpa_system_pkg || return 0
+  [ -f "$LPA_OVERLAY_APK" ] && [ -f "$LPA_PRIV_XML" ] && is_lpa_system_pkg && is_lpa_target_version || return 0
   mkdir -p "$STATE"
   chmod 700 "$STATE"
   read_umount_guard
@@ -215,7 +231,7 @@ check_lpa_mount_ok() {
   if [ -f "$LPA_OVERLAY_APK" ] && [ -f "$LPA_PRIV_XML" ]; then
     try=0
     while [ "$try" -lt 5 ]; do
-      if is_lpa_system_pkg; then
+      if is_lpa_system_pkg && is_lpa_target_version; then
         setprop sys.xiaomi_esim_h4.mount_ok 1
         return 0
       fi
@@ -423,15 +439,18 @@ OLD=/data/adb/modules/XiaomiEsimLPAHyperOS4
 MODDIR=$MODPATH
 . "$MODPATH/common.sh"
 if is_ksu_missing_metamodule; then
-  abort "检测到 KernelSU / SukiSU 未启用系统挂载元模块！请先安装并启用系统挂载元模块（推荐 Hybrid Mount 或 meta-overlayfs，不建议使用 Magic Mount-rs）并重启手机后再刷入本模块。 / KernelSU or SukiSU requires an active system-mount metamodule (Hybrid Mount or meta-overlayfs recommended) first."
+  abort "检测到 KernelSU / SukiSU 未启用系统挂载元模块！请先安装并启用系统挂载元模块（推荐 Hybrid Mount、meta-overlayfs 或 NoMount，不建议使用 Magic Mount-rs）并重启手机后再刷入本模块。 / KernelSU or SukiSU requires an active system-mount metamodule (Hybrid Mount, meta-overlayfs, or NoMount recommended) first."
+fi
+if has_builtin_euicc "$MODPATH/compat.apk"; then
+  abort "检测到主板内置不可移除 eUICC 芯片（含板载 EID），设备原生支持板载 eSIM，无需刷入本可插拔实体 eSIM 桥接模块。 / Soldered onboard eUICC with valid EID detected; aborting."
 fi
 if pm path com.miui.euicc >/dev/null 2>&1; then
   if is_lpa_unprivileged_user_pkg; then
     ui_print "- 检测到无系统特权的 /data/app 小米 LPA 残留，正在自动卸载修复... / Repairing unprivileged /data/app com.miui.euicc install..." 2>/dev/null || true
     pm uninstall com.miui.euicc >/dev/null 2>&1
     rm -f "$STATE/lpa.sha256"
-  elif [ ! -f "$STATE/originals.saved" ] && [ ! -d "$OLD" ] && is_lpa_system_pkg; then
-    abort "检测到系统自带原生小米 LPA (com.miui.euicc)，无需刷入本适配模块。 / Existing stock system LPA detected; aborting."
+  elif is_lpa_system_pkg; then
+    ui_print "- 检测到系统已预装原生小米 LPA (com.miui.euicc)，但未检测到主板板载 eUICC 芯片（如国行硬件刷欧版/国际版 ROM），已启用同路径覆盖兼容模式。 / Preinstalled com.miui.euicc without onboard eUICC detected; EEA/Global overlay mode enabled." 2>/dev/null || true
   fi
 fi
 save_originals || abort "系统原始设置备份校验失败，已中止安装（未修改任何系统状态）。 / Settings backup failed validation. Nothing will be changed."
@@ -456,10 +475,10 @@ done
 mkdir -p /data/adb/service.d
 cp "$MODPATH/restore-guard.sh" /data/adb/service.d/xiaomi-esim-h4-restore.sh
 set_perm /data/adb/service.d/xiaomi-esim-h4-restore.sh 0 0 0755
-ui_print "- 版本 / Version: v0.6.1 (601)" 2>/dev/null || true
-ui_print "- 适用范围 / Scope: HyperOS 4 (SDK 35+) / SIM2 可插拔实体 eSIM (ESTKme, 小白卡, 9eSIM, Xesim 等)" 2>/dev/null || true
+ui_print "- 版本 / Version: v0.7.0 (700)" 2>/dev/null || true
+ui_print "- 适用范围 / Scope: HyperOS 4 (SDK 35+) / SIM2 可插拔实体 eSIM (ESTKme, 小白卡, 9eSIM, Xesim 等，支持国行及欧版/国际版 ROM)" 2>/dev/null || true
 ui_print "- 重要提示 / Reminder: 请在 LSPosed 中确认已勾选启用 HYPEROS4实体ESIM桥接 (io.github.jabe1122.esimh4probe)！" 2>/dev/null || true
-ui_print "- SukiSU/KernelSU 提示: 推荐使用 Hybrid Mount 或 meta-overlayfs 元模块，内置内核 umount 自动免疫。" 2>/dev/null || true
+ui_print "- SukiSU/KernelSU 提示: 推荐使用 Hybrid Mount、meta-overlayfs 或 NoMount 元模块，内置内核 umount 自动免疫。" 2>/dev/null || true
 ui_print "- 原始设置已备份，不修改卡内任何现有 eSIM 配置。 / Original settings saved; no eSIM profile is changed." 2>/dev/null || true
 ''')
 
@@ -467,6 +486,13 @@ put('post-fs-data.sh', r'''#!/system/bin/sh
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 read_mode
+LAST_MODE=$(cat "$STATE/last_mount_mode" 2>/dev/null)
+if [ "$LAST_MODE" != "$MODE" ]; then
+  clear_lpa_package_cache
+  mkdir -p "$STATE"
+  chmod 700 "$STATE"
+  echo "$MODE" > "$STATE/last_mount_mode"
+fi
 if [ "$MODE" = on ]; then
   rm -f "$MODDIR/skip_mount"
   if [ -x /data/adb/ksud ]; then
@@ -501,9 +527,10 @@ if [ "$MODE" = on ] && [ "$(getprop sys.xiaomi_esim_h4.active)" = 1 ]; then
     apply_mode_on
     logmsg "ON: LPA system privilege mount & umount guard verified; eSIM management enabled; SIM2 activation synced."
   else
+    restore_settings
     setprop sys.xiaomi_esim_h4.active 0
     sync_tester_on
-    logmsg "ERROR: MODE=on but LPA system overlay is NOT mounted (mount_ok=0). Install/enable Hybrid Mount or meta-overlayfs and reboot."
+    logmsg "ERROR: MODE=on but target LPA v4.1.0.1 system overlay is NOT mounted (mount_ok=0); saved settings restored for fail-safe protection. Check Hybrid Mount / meta-overlayfs / NoMount and reboot."
   fi
 else
   restore_settings
@@ -536,7 +563,8 @@ set_mode_on() {
   cleanup_unprivileged_lpa
   if [ -f /product/etc/permissions/privapp-permissions-euicc.xml ] \
      && [ -f /product/priv-app/MIUIEsimLPA/MIUIEsimLPA.apk ] \
-     && is_lpa_system_pkg; then
+     && is_lpa_system_pkg \
+     && is_lpa_target_version; then
     setprop sys.xiaomi_esim_h4.mount_ok 1
     setprop sys.xiaomi_esim_h4.active 1
     if [ -x /data/adb/ksud ]; then
@@ -663,7 +691,7 @@ MODDIR=${0%/*}
 read_mode
 read_umount_guard
 read_tester_enabled
-echo "version=v0.6.1"
+echo "version=v0.7.0"
 echo "mode=$MODE"
 echo "umount_guard=$UMOUNT_GUARD"
 echo "tester_enabled=$TESTER_ENABLED"
@@ -673,9 +701,11 @@ echo "mount_ok=$(getprop sys.xiaomi_esim_h4.mount_ok)"
 echo "property=$(getprop ro.vendor.miui.support_esim)"
 echo "secure=$(settings --user 0 get secure is_enable_esim_for_user)"
 echo "card_type=$(settings --user 0 get secure xiaomi_esim_h4_card_type)"
+echo "builtin_euicc=$(has_builtin_euicc && echo true || echo false)"
 echo "lpa_overlay_apk=$([ -f /product/priv-app/MIUIEsimLPA/MIUIEsimLPA.apk ] && echo true || echo false)"
 echo "lpa_priv_xml=$([ -f /product/etc/permissions/privapp-permissions-euicc.xml ] && echo true || echo false)"
 echo "lpa_system_pkg=$(is_lpa_system_pkg && echo true || echo false)"
+echo "lpa_target_version=$(is_lpa_target_version && echo true || echo false)"
 echo "lpa_updated_system_pkg=$(is_lpa_updated_system_pkg && echo true || echo false)"
 echo "metamodule=$([ -e /data/adb/metamodule ] && echo present || echo absent)"
 pm list features | grep telephony.euicc
@@ -694,7 +724,8 @@ reset_property
 setprop sys.xiaomi_esim_h4.active 0
 setprop sys.xiaomi_esim_h4.mount_ok 0
 rm -f /data/adb/service.d/xiaomi-esim-h4-restore.sh
-rm -f "$STATE/lpa.sha256" "$STATE/umount_guard" "$STATE/tester_enabled"
+rm -f "$STATE/lpa.sha256" "$STATE/umount_guard" "$STATE/tester_enabled" "$STATE/last_mount_mode"
+clear_lpa_package_cache
 pm uninstall io.github.local.esimh4tester >/dev/null 2>&1
 pm uninstall io.github.jabe1122.esimh4probe >/dev/null 2>&1
 pm uninstall io.github.local.esimh4probe >/dev/null 2>&1
@@ -708,7 +739,7 @@ shutil.copy2(PREBUILT_LPA, lpa_target)
 shutil.copy2(COMPAT_APK, MOD / 'compat.apk')
 shutil.copy2(TESTER_APK, MOD / 'tester.apk')
 
-zip_path = OUT / 'XiaomiEsimLPA-HyperOS4-v0.6.1.zip'
+zip_path = OUT / 'XiaomiEsimLPA-HyperOS4-v0.7.0.zip'
 with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     for p in sorted(MOD.rglob('*')):
         if p.is_file():

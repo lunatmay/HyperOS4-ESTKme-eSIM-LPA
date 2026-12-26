@@ -4,20 +4,63 @@ import android.content.Context;
 import android.os.Process;
 import android.telephony.SubscriptionInfo;
 import android.telephony.TelephonyManager;
+import android.telephony.UiccCardInfo;
+import java.util.List;
 
 /**
  * Root-only CLI tool invoked by module scripts via app_process.
- * Probes physical Slot 2 (SIM2) eUICC identity and reads/restores UICC application state,
- * including safe handling of empty or all-profiles-disabled removable eUICC cards.
+ * Probes physical Slot 2 (SIM2) eUICC identity, detects genuine soldered onboard eUICC chips,
+ * and reads/restores UICC application state, including safe handling of empty or
+ * all-profiles-disabled removable eUICC cards.
  */
 public final class Sim2Control {
     private Sim2Control() {}
+
+    private static void handleBuiltinCheck(Context ctx) {
+        try {
+            TelephonyManager tm = ctx.getSystemService(TelephonyManager.class);
+            if (tm == null) {
+                System.out.println("BUILTIN_EUICC=unknown");
+                System.exit(1);
+                return;
+            }
+            List<UiccCardInfo> cards = tm.getUiccCardsInfo();
+            if (cards != null) {
+                for (UiccCardInfo card : cards) {
+                    if (card == null) continue;
+                    if (card.isEuicc() && !card.isRemovable()) {
+                        String eid = card.getEid();
+                        if (eid != null) {
+                            String trimmed = eid.trim();
+                            if (trimmed.matches("[0-9A-Fa-f]{16,}")) {
+                                System.out.println("BUILTIN_EUICC=true");
+                                System.out.println("BUILTIN_SLOT=" + card.getPhysicalSlotIndex());
+                                System.out.println("BUILTIN_EID_LEN=" + trimmed.length());
+                                System.exit(0);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            System.out.println("BUILTIN_EUICC=false");
+            System.exit(0);
+        } catch (Throwable e) {
+            System.out.println("BUILTIN_EUICC=unknown");
+            System.out.println("BUILTIN_ERR=" + e.getClass().getSimpleName());
+            System.exit(1);
+        }
+    }
 
     public static void main(String[] args) throws Exception {
         if (Process.myUid() != 0) {
             throw new SecurityException("Root privileges required");
         }
         Context ctx = EuiccCardReader.createSystemContext();
+        if (args.length == 1 && "builtin".equals(args[0])) {
+            handleBuiltinCheck(ctx);
+            return;
+        }
         String cardHash;
         try {
             cardHash = EuiccCardReader.identity(ctx);

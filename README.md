@@ -1,7 +1,7 @@
 # 小米 HyperOS 4 可插拔实体 eSIM（ESTKme / 小白卡 / 9eSIM 等）系统级适配与桥接方案
-# HyperOS 4 Removable Physical eSIM (ESTKme / EasyEUICC-Compatible) Adaptation (`v0.8.0`)
+# HyperOS 4 Removable Physical eSIM (ESTKme / EasyEUICC-Compatible) Adaptation (`v0.8.1`)
 
-[![Version](https://img.shields.io/badge/Version-v0.8.0-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/Version-v0.8.1-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Platform-HyperOS%204%20%7C%20Android%2015--17%20(SDK%2035%2B)-green.svg)]()
 [![Hardware](https://img.shields.io/badge/SIM2-ESTKme%20%7C%20Xiaobai%20%7C%209eSIM%20%7C%20Xesim-orange.svg)]()
@@ -12,7 +12,7 @@
 ## 目录 / Table of Contents
 
 - [中文说明文档](#中文说明文档)
-  - [项目概览与 v0.8.0 更新亮点](#项目概览与-v080-更新亮点)
+  - [项目概览与 v0.8.1 更新亮点](#项目概览与-v081-更新亮点)
   - [⚠️ KernelSU / SukiSU 用户必读：元模块选型与 umount 免疫机制](#️-kernelsu--sukisu-用户必读元模块选型与-umount-免疫机制)
   - [Material 3 控制中心与 7 项功能开关说明](#material-3-控制中心与-7-项功能开关说明)
   - [实体 eSIM 卡适配核心原理](#实体-esim-卡适配核心原理)
@@ -25,7 +25,7 @@
   - [安全须知与免责声明](#安全须知与免责声明)
   - [开源协议与参与贡献](#开源协议与参与贡献)
 - [English Documentation](#english-documentation)
-  - [Overview & What's New in v0.8.0](#overview--whats-new-in-v080)
+  - [Overview & What's New in v0.8.1](#overview--whats-new-in-v081)
   - [⚠️ KernelSU / SukiSU Metamodule Selection & umount Immunity](#️-kernelsu--sukisu-metamodule-selection--umount-immunity)
   - [Material Design 3 Control Panel & Feature Switches](#material-design-3-control-panel--feature-switches)
   - [Core Adaptation Principles](#core-adaptation-principles)
@@ -39,9 +39,13 @@
 
 # 中文说明文档
 
-## 项目概览与 `v0.8.0` 更新亮点
+## 项目概览与 `v0.8.1` 更新亮点
 
-**小米 HyperOS 4 可插拔实体 eSIM 适配与桥接方案（`v0.8.0`）** 是一套面向 Xiaomi / REDMI 澎湃 HyperOS 4（Android 15 / 16 / 17，API 35+）的开源系统级兼容层与桥接模块，专门解决各类符合 **GSMA SGP.22 标准的可插拔实体 eUICC 卡**（支持 EasyEUICC 的 **ESTKme、小白卡、携程/JoyTel 白卡、9eSIM、Xesim、5ber** 等，含零套餐全新空白卡）在国行双实体卡槽小米/红米机型（涵盖国行 ROM 及 **国行硬件刷欧版 EEA / 国际版 ROM** 场景）上无法直接使用小米官方系统原生 LPA 写卡与管理套餐的难题。
+**小米 HyperOS 4 可插拔实体 eSIM 适配与桥接方案（`v0.8.1`）** 是一套面向 Xiaomi / REDMI 澎湃 HyperOS 4（Android 15 / 16 / 17，API 35+）的开源系统级兼容层与桥接模块，专门解决各类符合 **GSMA SGP.22 标准的可插拔实体 eUICC 卡**（支持 EasyEUICC 的 **ESTKme、小白卡、携程/JoyTel 白卡、9eSIM、Xesim、5ber** 等，含零套餐全新空白卡）在国行双实体卡槽小米/红米机型（涵盖国行 ROM 及 **国行硬件刷欧版 EEA / 国际版 ROM** 场景）上无法直接使用小米官方系统原生 LPA 写卡与管理套餐的难题。
+
+### `v0.8.1` 核心升级内容
+1. **拨号盘 `*#06#` 与系统信息 EID 完整回显**：
+   - 在 `com.android.phone` 内 Hook `MiuiEsimManager*.getProductEid()` 并同步填充 `UiccCardInfo.mEid`，无需额外 LSPosed 作用域，在小米拨号盘或 Google 拨号盘拨打 `*#06#` 即可直接显示卡槽 2 实体 eSIM 的真实 32 位 EID 与条形码；纯内存缓存，拔卡或换普通 SIM 卡时即时清空。
 
 ### `v0.8.0` 核心升级内容
 1. **欧版 EEA / 国际版「原厂 LPA 直连模式」（彻底避开 NoMount 重复目录项与降级冲突）**：
@@ -227,9 +231,13 @@ python finalize_release.py
 
 # English Documentation
 
-## Overview & What's New in `v0.8.0`
+## Overview & What's New in `v0.8.1`
 
-**HyperOS 4 Removable Physical eSIM Adaptation (`v0.8.0`)** is a clean-room system compatibility and bridging module for Xiaomi and REDMI smartphones running **Xiaomi HyperOS 4 (Android 15 / 16 / 17, SDK 35+)** (supporting both China ROM and **EEA/Global ROM on CN dual-SIM hardware**). It bridges **GSMA SGP.22 removable eUICC cards** in **physical SIM Slot 2** (**ESTKme, Xiaobai, Ctrip/JoyTel, 9eSIM, Xesim, 5ber**, including brand-new zero-profile cards) directly to Xiaomi's stock LPA.
+**HyperOS 4 Removable Physical eSIM Adaptation (`v0.8.1`)** is a clean-room system compatibility and bridging module for Xiaomi and REDMI smartphones running **Xiaomi HyperOS 4 (Android 15 / 16 / 17, SDK 35+)** (supporting both China ROM and **EEA/Global ROM on CN dual-SIM hardware**). It bridges **GSMA SGP.22 removable eUICC cards** in **physical SIM Slot 2** (**ESTKme, Xiaobai, Ctrip/JoyTel, 9eSIM, Xesim, 5ber**, including brand-new zero-profile cards) directly to Xiaomi's stock LPA.
+
+### Highlights in `v0.8.1`
+1. **`*#06#` Dialer & System EID Display**:
+   - Hooks `MiuiEsimManager*.getProductEid()` and populates `UiccCardInfo.mEid` inside `com.android.phone` (zero extra LSPosed scopes required), so dialing `*#06#` in MIUI Dialer or Google Dialer displays the live 32-digit EID (memory-only cache, immediately cleared on card removal or ordinary SIM insertion).
 
 ### Highlights in `v0.8.0`
 1. **Direct Stock-LPA Mode for EEA / Global ROMs (Eliminates NoMount Duplicate Entry & Downgrade Failures)**:

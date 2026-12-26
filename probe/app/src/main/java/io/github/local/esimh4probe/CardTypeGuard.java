@@ -342,6 +342,7 @@ final class CardTypeGuard {
             }
         }
         if (markAbsent) {
+            EuiccCardReader.clearCachedEid();
             Settings.Secure.putInt(appCtx.getContentResolver(), KEY_CARD_TYPE, 0);
             onSim2Removed(appCtx);
             return;
@@ -567,6 +568,7 @@ final class CardTypeGuard {
             resumeSuspendedEsim(ctx, isEuiccResult);
         }
         if (confirmedNormal) {
+            EuiccCardReader.clearCachedEid();
             Settings.Secure.putInt(ctx.getContentResolver(), KEY_ENABLE_ESIM, 0);
         }
         Settings.Secure.putInt(ctx.getContentResolver(), KEY_CARD_TYPE, isEuiccResult ? 1 : 0);

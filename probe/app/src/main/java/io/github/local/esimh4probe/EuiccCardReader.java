@@ -49,6 +49,9 @@ final class EuiccCardReader {
             "A0000005591010000000008900000300", // eSIM.me
     };
     private static volatile String resolvedIsdrAid;
+    private static volatile String cachedPlainEid;
+    private static volatile long cachedPlainEidAt;
+    private static final long EID_CACHE_TTL_MS = 60_000L;
 
     static final int RIL_STATUS_NO_ERROR = 1;
     static final int RIL_STATUS_MISSING_RESOURCE = 2;
@@ -162,6 +165,71 @@ final class EuiccCardReader {
         }
     }
 
+    static String getCachedEid() {
+        String eid = cachedPlainEid;
+        if (isValidEid(eid) && (System.currentTimeMillis() - cachedPlainEidAt) < EID_CACHE_TTL_MS) {
+            return eid;
+        }
+        return null;
+    }
+
+    static void clearCachedEid() {
+        cachedPlainEid = null;
+        cachedPlainEidAt = 0L;
+    }
+
+    private static void cachePlainEid(String eid) {
+        if (isValidEid(eid)) {
+            cachedPlainEid = eid;
+            cachedPlainEidAt = System.currentTimeMillis();
+        }
+    }
+
+    /**
+     * Resolves the live 32-digit EID of the removable eUICC in SIM2 for privileged callers
+     * inside com.android.phone (e.g. *#06# getProductEid and UiccCardInfo.mEid).
+     * Never writes plaintext EID to disk or logs.
+     */
+    static String resolveLiveEid(Context ctx) {
+        String cached = getCachedEid();
+        if (cached != null) {
+            return cached;
+        }
+        if (ctx == null) return null;
+        try {
+            ContentResolver resolver = ctx.getContentResolver();
+            if (resolver != null) {
+                Bundle out = resolver.call(PROVIDER_URI, PROBE_METHOD, "eid", null);
+                if (out != null) {
+                    String status = out.getString("status", "unknown");
+                    String eid = out.getString("eid");
+                    if ("euicc".equals(status) && isValidEid(eid)) {
+                        cachePlainEid(eid);
+                        return eid;
+                    }
+                    if ("normal".equals(status)) {
+                        clearCachedEid();
+                        return null;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (Process.myUid() == 1001 || Process.myUid() == 0) {
+            try {
+                String directEid = readEidViaRil(ctx);
+                if (isValidEid(directEid)) {
+                    cachePlainEid(directEid);
+                    return directEid;
+                }
+            } catch (NoSuchElementException normalSim) {
+                clearCachedEid();
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
     static String identity(Context ctx) throws Exception {
         String status = "unknown";
         String eidHash = null;
@@ -174,6 +242,12 @@ final class EuiccCardReader {
                     if (out != null) {
                         status = out.getString("status", "unknown");
                         eidHash = out.getString("eid_hash");
+                        String plain = out.getString("eid");
+                        if ("euicc".equals(status) && isValidEid(plain)) {
+                            cachePlainEid(plain);
+                        } else if ("normal".equals(status)) {
+                            clearCachedEid();
+                        }
                     }
                 }
             } catch (Throwable ignored) {
@@ -212,17 +286,20 @@ final class EuiccCardReader {
             try {
                 String directEid = readEidViaRil(ctx);
                 if (isValidEid(directEid)) {
+                    cachePlainEid(directEid);
                     eidHash = hash(directEid);
                     status = "euicc";
                 }
             } catch (NoSuchElementException normalSim) {
                 // Fail-closed: ISD-R AID returned STATUS_NO_SUCH_ELEMENT (3) -> definitely an ordinary SIM!
+                clearCachedEid();
                 status = "normal";
             } catch (Throwable rilErr) {
                 // Only when RIL did NOT report STATUS_NO_SUCH_ELEMENT (e.g. channel busy), check whether
                 // the modem already populated a valid 32-digit EID on physical slot 1's UiccCardInfo.
                 String cardInfoEid = readSlot1CardInfoEid(ctx);
                 if (isValidEid(cardInfoEid)) {
+                    cachePlainEid(cardInfoEid);
                     eidHash = hash(cardInfoEid);
                     status = "euicc";
                 }

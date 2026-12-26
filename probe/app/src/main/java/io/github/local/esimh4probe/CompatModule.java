@@ -520,6 +520,30 @@ public final class CompatModule extends XposedModule {
                         Context ctx = resolvePhoneContext(phoneCtxField);
                         return ctx != null && Settings.Secure.getInt(ctx.getContentResolver(), CardTypeGuard.KEY_ENABLE_ESIM, 0) == 1 ? 0 : 1;
                     });
+                } else if ("getProductEid".equals(mName)
+                        && method.getParameterCount() == 0
+                        && method.getReturnType() == String.class) {
+                    hook(method).intercept(chain -> {
+                        Object orig = chain.proceed();
+                        if (!active()) return orig;
+                        if (orig instanceof String && EuiccCardReader.isValidEid((String) orig)) {
+                            return orig;
+                        }
+                        long token = Binder.clearCallingIdentity();
+                        try {
+                            Context ctx = resolvePhoneContext(phoneCtxField);
+                            if (ctx != null && CardTypeGuard.isEuicc(ctx)) {
+                                String eid = EuiccCardReader.resolveLiveEid(ctx);
+                                if (EuiccCardReader.isValidEid(eid)) {
+                                    return eid;
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        } finally {
+                            Binder.restoreCallingIdentity(token);
+                        }
+                        return orig;
+                    });
                 }
             }
         }
@@ -580,6 +604,13 @@ public final class CompatModule extends XposedModule {
         fIsEuicc.setAccessible(true);
         Field fCardId = UiccCardInfo.class.getDeclaredField("mCardId");
         fCardId.setAccessible(true);
+        Field fEidTmp = null;
+        try {
+            fEidTmp = UiccCardInfo.class.getDeclaredField("mEid");
+            fEidTmp.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
+        final Field fEid = fEidTmp;
 
         hook(uiccCtrl.getDeclaredMethod("getAllUiccCardInfos")).intercept(chain -> {
             Object orig = chain.proceed();
@@ -591,6 +622,7 @@ public final class CompatModule extends XposedModule {
                 if (ctx == null || !CardTypeGuard.isEuicc(ctx)) return orig;
                 ArrayList<?> list = (ArrayList<?>) orig;
                 int syntheticCardId = resolveSyntheticSlot1CardId(list);
+                String cachedEid = EuiccCardReader.getCachedEid();
                 for (Object item : list) {
                     if (item instanceof UiccCardInfo) {
                         UiccCardInfo card = (UiccCardInfo) item;
@@ -598,6 +630,10 @@ public final class CompatModule extends XposedModule {
                             fIsEuicc.setBoolean(card, true);
                             if (card.getCardId() < 0) {
                                 fCardId.setInt(card, syntheticCardId);
+                            }
+                            if (fEid != null && cachedEid != null
+                                    && (card.getEid() == null || card.getEid().isEmpty())) {
+                                fEid.set(card, cachedEid);
                             }
                         }
                     }
@@ -904,7 +940,11 @@ public final class CompatModule extends XposedModule {
             try {
                 Context ctx = ((ContentProvider) chain.getThisObject()).getContext();
                 OmapiBridge.setContext(ctx);
-                result.putString("eid_hash", EuiccCardReader.hash(OmapiBridge.readEid(true)));
+                String liveEid = OmapiBridge.readEid(true);
+                result.putString("eid_hash", EuiccCardReader.hash(liveEid));
+                if (uid == 1001) {
+                    result.putString("eid", liveEid);
+                }
                 result.putString("status", "euicc");
                 if (uid == 0 && "diagnostics".equals(chain.getArg(1))) {
                     Object utilInst = getSimUtilInst.invoke(null);

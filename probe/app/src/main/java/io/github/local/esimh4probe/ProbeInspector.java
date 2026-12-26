@@ -26,8 +26,8 @@ import org.json.JSONObject;
  * app_process CLI invocations remain lightweight and dependency-free).
  */
 public final class ProbeInspector {
-    static final String MODULE_VERSION = "v0.8.0";
-    static final int MODULE_VERSION_CODE = 800;
+    static final String MODULE_VERSION = "v0.8.1";
+    static final int MODULE_VERSION_CODE = 801;
     static final long BUNDLED_LPA_VERSION_CODE = 4101L;
     static final String TESTER_PKG = "io.github.local.esimh4tester";
     static final String LPA_PKG = "com.miui.euicc";

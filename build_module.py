@@ -5,7 +5,7 @@ import shutil
 import zipfile
 
 BASE = Path(__file__).resolve().parent
-parser = argparse.ArgumentParser(description='Build Xiaomi HyperOS 4 removable eSIM module (v0.8.0)')
+parser = argparse.ArgumentParser(description='Build Xiaomi HyperOS 4 removable eSIM module (v0.8.1)')
 parser.add_argument('--output-dir', type=Path, default=BASE.parents[1] / 'outputs')
 OUT = parser.parse_args().output_dir.resolve()
 MOD = BASE / 'module'
@@ -67,8 +67,8 @@ put('system/product/etc/permissions/privapp-permissions-euicc.xml', '''<?xml ver
 
 put('module.prop', '''id=XiaomiEsimLPAHyperOS4
 name=Xiaomi eSIM LPA - HyperOS 4
-version=v0.8.0
-versionCode=800
+version=v0.8.1
+versionCode=801
 author=Local HyperOS 4 eSIM Adaptation
 description=Removable eUICC (ESTKme / Xiaobai / 9eSIM / Xesim) in SIM2 on HyperOS 4. Stock-LPA native mode for EEA/Global ROMs (zero NoMount overlay conflict), DEX-adaptive LPA hooks, QTI modem EFS physical SIM2 guard, and vendor ISD-R AID / eSTK.me SE1 support.
 ''')
@@ -563,7 +563,7 @@ done
 mkdir -p /data/adb/service.d
 cp "$MODPATH/restore-guard.sh" /data/adb/service.d/xiaomi-esim-h4-restore.sh
 set_perm /data/adb/service.d/xiaomi-esim-h4-restore.sh 0 0 0755
-ui_print "- 版本 / Version: v0.8.0 (800)" 2>/dev/null || true
+ui_print "- 版本 / Version: v0.8.1 (801)" 2>/dev/null || true
 ui_print "- 适用范围 / Scope: HyperOS 4 (SDK 35+) / SIM2 可插拔实体 eSIM (ESTKme, 小白卡, 9eSIM, Xesim 等，支持国行覆盖及欧版/国际版原厂 LPA 直连)" 2>/dev/null || true
 ui_print "- 重要提示 / Reminder: 请在 LSPosed 中确认已勾选启用 HYPEROS4实体ESIM桥接 (io.github.jabe1122.esimh4probe)！" 2>/dev/null || true
 ui_print "- SukiSU/KernelSU 提示: 国行 ROM 推荐使用 Hybrid Mount / meta-overlayfs / NoMount；欧版原厂 LPA 直连模式无需系统挂载。" 2>/dev/null || true
@@ -815,7 +815,7 @@ MODDIR=${0%/*}
 read_mode
 read_umount_guard
 read_tester_enabled
-echo "version=v0.8.0"
+echo "version=v0.8.1"
 echo "mode=$MODE"
 echo "stock_lpa=$(is_stock_lpa_mode && echo true || echo false)"
 echo "lpa_ready=$(is_lpa_ready && echo true || echo false)"
@@ -869,7 +869,7 @@ shutil.copy2(PREBUILT_LPA, lpa_target)
 shutil.copy2(COMPAT_APK, MOD / 'compat.apk')
 shutil.copy2(TESTER_APK, MOD / 'tester.apk')
 
-zip_path = OUT / 'XiaomiEsimLPA-HyperOS4-v0.8.0.zip'
+zip_path = OUT / 'XiaomiEsimLPA-HyperOS4-v0.8.1.zip'
 with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     for p in sorted(MOD.rglob('*')):
         if p.is_file():

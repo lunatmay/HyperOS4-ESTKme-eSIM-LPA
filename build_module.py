@@ -5,7 +5,7 @@ import shutil
 import zipfile
 
 BASE = Path(__file__).resolve().parent
-parser = argparse.ArgumentParser(description='Build Xiaomi HyperOS 4 removable eSIM module (v0.7.0)')
+parser = argparse.ArgumentParser(description='Build Xiaomi HyperOS 4 removable eSIM module (v0.7.1)')
 parser.add_argument('--output-dir', type=Path, default=BASE.parents[1] / 'outputs')
 OUT = parser.parse_args().output_dir.resolve()
 MOD = BASE / 'module'
@@ -67,10 +67,10 @@ put('system/product/etc/permissions/privapp-permissions-euicc.xml', '''<?xml ver
 
 put('module.prop', '''id=XiaomiEsimLPAHyperOS4
 name=Xiaomi eSIM LPA - HyperOS 4
-version=v0.7.0
-versionCode=700
+version=v0.7.1
+versionCode=701
 author=Local HyperOS 4 eSIM Adaptation
-description=Removable eUICC (ESTKme / Xiaobai / 9eSIM / Xesim) in SIM2 on HyperOS 4 (CN & EEA/Global ROM on CN hardware). Hardware onboard-eUICC probe, Xiaomi LPA v4.1.0.1 overlay, Material 3 control switches, and SukiSU/KernelSU/NoMount compatibility.
+description=Removable eUICC (ESTKme / Xiaobai / 9eSIM / Xesim) in SIM2 on HyperOS 4 (CN & EEA/Global ROM on CN hardware). Hardware onboard-eUICC probe, QTI modem EFS physical SIM2 guard & recovery, vendor ISD-R AID / eSTK.me SE1 support, and SukiSU/KernelSU/NoMount compatibility.
 ''')
 
 put('config', 'MODE=off\n')
@@ -364,6 +364,42 @@ sync_tester_off() {
   rm -f "$STATE/tester.sha256"
 }
 
+sim2_slot_state() {
+  getprop gsm.sim.state | cut -d , -f 2
+}
+
+# Fail-safe: SIM2 was removed (or mount failed) while the eSIM switch was on. Remember the
+# switch, turn it off so Xiaomi's native logic does not replace SIM2 with the soldered eSIM.
+suspend_esim_switch() {
+  if [ "$(settings --user 0 get secure is_enable_esim_for_user 2>/dev/null)" = 1 ]; then
+    settings --user 0 put secure xiaomi_esim_h4_esim_suspended 1
+    settings --user 0 put secure is_enable_esim_for_user 0
+  fi
+}
+
+restore_modem_physical_sim2() {
+  # 在撤销 ro.vendor.miui.support_esim 属性之前，先将高通基带 EFS 第二通道切回物理 SIM2
+  ctrl_out=$(content call --uri content://service-state --method xiaomi_esim_h4_ctrl --arg restore_physical_sim2 2>/dev/null)
+  if echo "$ctrl_out" | grep -q 'ok=true'; then
+    logmsg "Modem SIM2 physical channel restored via phone control hook."
+    return 0
+  fi
+  helper_apk="$MODDIR/compat.apk"
+  [ -f "$helper_apk" ] || helper_apk="$STATE/restore-helper.apk"
+  if [ -f "$helper_apk" ]; then
+    cli_out=$(CLASSPATH="$helper_apk" app_process /system/bin io.github.local.esimh4probe.Sim2Control restore-physical 2>/dev/null)
+    if echo "$cli_out" | grep -q 'RESTORE_PHYSICAL_OK=true'; then
+      logmsg "Modem SIM2 physical channel restored via Sim2Control."
+      return 0
+    fi
+  fi
+  am broadcast -a com.android.euicc.service.SIM_TYPE_UPDATE_ACTION \
+    --ei com.android.euicc.service.extra_slot_id 1 \
+    --ei com.android.euicc.service.extra_sim_type 0 >/dev/null 2>&1 || true
+  logmsg "Modem SIM2 physical channel restore broadcast dispatched (fallback)."
+  return 0
+}
+
 apply_mode_on() {
   sync_lpa_umount_guard
   sync_tester_on
@@ -372,8 +408,18 @@ apply_mode_on() {
     0|1) ;;
     *) requested=1; settings --user 0 put secure is_enable_esim_for_user 1 ;;
   esac
+  suspended=$(settings --user 0 get secure xiaomi_esim_h4_esim_suspended 2>/dev/null)
+  [ "$suspended" = 1 ] && requested=1
   if [ "$requested" = 1 ]; then desired=true; else desired=false; fi
   current=$(sim2_get)
+  case "$current" in
+    true|false|empty|none|null)
+      if [ "$suspended" = 1 ]; then
+        settings --user 0 put secure is_enable_esim_for_user 1
+        settings --user 0 put secure xiaomi_esim_h4_esim_suspended 0
+      fi
+      ;;
+  esac
   case "$current" in
     true|false)
       settings --user 0 put secure xiaomi_esim_h4_card_type 1 >/dev/null
@@ -389,12 +435,17 @@ apply_mode_on() {
       logmsg "Verified empty or inactive eUICC in SIM2; logical eSIM switch ready."
       ;;
     *)
+      if [ "$(sim2_slot_state)" = ABSENT ]; then
+        suspend_esim_switch
+        restore_modem_physical_sim2
+      fi
       logmsg "No verified eUICC in SIM2; SIM2 activation left unchanged."
       ;;
   esac
 }
 
 restore_settings() {
+  restore_modem_physical_sim2
   strip_lpa_updates
   cleanup_unprivileged_lpa
   sync_tester_off
@@ -414,7 +465,7 @@ restore_settings() {
     settings put global euicc_provisioned "$value"
   fi
   restore_sim2
-  for key in xiaomi_esim_h4_sim2_sub_id xiaomi_esim_h4_verified_iccid xiaomi_esim_h4_verified_eid xiaomi_esim_h4_card_type xiaomi_esim_h4_carrier_bridge xiaomi_esim_h4_lpa_uri_bridge xiaomi_esim_h4_rewrite_text; do
+  for key in xiaomi_esim_h4_sim2_sub_id xiaomi_esim_h4_verified_iccid xiaomi_esim_h4_verified_eid xiaomi_esim_h4_card_type xiaomi_esim_h4_carrier_bridge xiaomi_esim_h4_lpa_uri_bridge xiaomi_esim_h4_rewrite_text xiaomi_esim_h4_esim_suspended; do
     settings --user 0 delete secure "$key" >/dev/null
   done
 }
@@ -475,16 +526,20 @@ done
 mkdir -p /data/adb/service.d
 cp "$MODPATH/restore-guard.sh" /data/adb/service.d/xiaomi-esim-h4-restore.sh
 set_perm /data/adb/service.d/xiaomi-esim-h4-restore.sh 0 0 0755
-ui_print "- 版本 / Version: v0.7.0 (700)" 2>/dev/null || true
+ui_print "- 版本 / Version: v0.7.1 (701)" 2>/dev/null || true
 ui_print "- 适用范围 / Scope: HyperOS 4 (SDK 35+) / SIM2 可插拔实体 eSIM (ESTKme, 小白卡, 9eSIM, Xesim 等，支持国行及欧版/国际版 ROM)" 2>/dev/null || true
 ui_print "- 重要提示 / Reminder: 请在 LSPosed 中确认已勾选启用 HYPEROS4实体ESIM桥接 (io.github.jabe1122.esimh4probe)！" 2>/dev/null || true
-ui_print "- SukiSU/KernelSU 提示: 推荐使用 Hybrid Mount、meta-overlayfs 或 NoMount 元模块，内置内核 umount 自动免疫。" 2>/dev/null || true
+ui_print "- SukiSU/KernelSU 提示: 推荐使用 Hybrid Mount、meta-overlayfs 或 NoMount 元模块，内置内核 umount 自动免疫与高通基带 EFS 防锁死保护。" 2>/dev/null || true
 ui_print "- 原始设置已备份，不修改卡内任何现有 eSIM 配置。 / Original settings saved; no eSIM profile is changed." 2>/dev/null || true
 ''')
 
 put('post-fs-data.sh', r'''#!/system/bin/sh
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
+ISDR_SE=auto
+[ -f "$STATE/isdr_se" ] && . "$STATE/isdr_se"
+case "$ISDR_SE" in se0|se1) ;; *) ISDR_SE=auto ;; esac
+setprop sys.xiaomi_esim_h4.isdr_se "$ISDR_SE"
 read_mode
 LAST_MODE=$(cat "$STATE/last_mount_mode" 2>/dev/null)
 if [ "$LAST_MODE" != "$MODE" ]; then
@@ -527,10 +582,11 @@ if [ "$MODE" = on ] && [ "$(getprop sys.xiaomi_esim_h4.active)" = 1 ]; then
     apply_mode_on
     logmsg "ON: LPA system privilege mount & umount guard verified; eSIM management enabled; SIM2 activation synced."
   else
+    suspend_esim_switch
     restore_settings
     setprop sys.xiaomi_esim_h4.active 0
     sync_tester_on
-    logmsg "ERROR: MODE=on but target LPA v4.1.0.1 system overlay is NOT mounted (mount_ok=0); saved settings restored for fail-safe protection. Check Hybrid Mount / meta-overlayfs / NoMount and reboot."
+    logmsg "ERROR: MODE=on but target LPA v4.1.0.1 system overlay is NOT mounted (mount_ok=0); saved settings and physical SIM2 channel restored for fail-safe protection. Check Hybrid Mount / meta-overlayfs / NoMount and reboot."
   fi
 else
   restore_settings
@@ -603,6 +659,22 @@ case "$1" in
     sync_lpa_umount_guard
     echo "RESULT=OK"
     ;;
+  isdr_se)
+    case "$2" in
+      se0|se1) sel=$2 ;;
+      *) sel=auto ;;
+    esac
+    echo "ISDR_SE=$sel" > "$STATE/isdr_se"
+    setprop sys.xiaomi_esim_h4.isdr_se "$sel"
+    am force-stop com.miui.euicc >/dev/null 2>&1
+    logmsg "ISD-R selection set to $sel (reboot to refresh EID in Settings)."
+    echo "RESULT=OK"
+    ;;
+  restore_physical)
+    restore_modem_physical_sim2
+    echo "RESULT=RESTORE_PHYSICAL_OK"
+    echo "SIM_STATE=$(getprop gsm.sim.state)"
+    ;;
   tester)
     if [ "$2" = off ]; then
       echo TESTER=off > "$STATE/tester_enabled"
@@ -647,6 +719,16 @@ while [ "$(getprop sys.boot_completed)" != 1 ] && [ "$count" -lt 180 ]; do
 done
 [ "$(getprop sys.boot_completed)" = 1 ] || exit 0
 if [ ! -d "$MODDIR" ] || [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
+  restore_ctrl=$(content call --uri content://service-state --method xiaomi_esim_h4_ctrl --arg restore_physical_sim2 2>/dev/null)
+  if ! echo "$restore_ctrl" | grep -q 'ok=true'; then
+    if [ -f "$STATE/restore-helper.apk" ]; then
+      CLASSPATH="$STATE/restore-helper.apk" app_process /system/bin io.github.local.esimh4probe.Sim2Control restore-physical >/dev/null 2>&1 || true
+    else
+      am broadcast -a com.android.euicc.service.SIM_TYPE_UPDATE_ACTION \
+        --ei com.android.euicc.service.extra_slot_id 1 \
+        --ei com.android.euicc.service.extra_sim_type 0 >/dev/null 2>&1 || true
+    fi
+  fi
   if [ -f "$STATE/originals.saved" ]; then
     value=$(cat "$STATE/secure.original")
     case "$value" in
@@ -677,7 +759,7 @@ if [ ! -d "$MODDIR" ] || [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; th
       true|false) [ -n "$card_key" ] && CLASSPATH="$STATE/restore-helper.apk" app_process /system/bin io.github.local.esimh4probe.Sim2Control set "$value" "$card_key" >/dev/null 2>&1 ;;
     esac
   fi
-  for key in xiaomi_esim_h4_sim2_sub_id xiaomi_esim_h4_verified_iccid xiaomi_esim_h4_verified_eid xiaomi_esim_h4_card_type xiaomi_esim_h4_carrier_bridge xiaomi_esim_h4_lpa_uri_bridge xiaomi_esim_h4_rewrite_text; do
+  for key in xiaomi_esim_h4_sim2_sub_id xiaomi_esim_h4_verified_iccid xiaomi_esim_h4_verified_eid xiaomi_esim_h4_card_type xiaomi_esim_h4_carrier_bridge xiaomi_esim_h4_lpa_uri_bridge xiaomi_esim_h4_rewrite_text xiaomi_esim_h4_esim_suspended; do
     settings --user 0 delete secure "$key" >/dev/null
   done
   setprop sys.xiaomi_esim_h4.active 0
@@ -691,10 +773,11 @@ MODDIR=${0%/*}
 read_mode
 read_umount_guard
 read_tester_enabled
-echo "version=v0.7.0"
+echo "version=v0.7.1"
 echo "mode=$MODE"
 echo "umount_guard=$UMOUNT_GUARD"
 echo "tester_enabled=$TESTER_ENABLED"
+echo "isdr_se=$(getprop sys.xiaomi_esim_h4.isdr_se)"
 echo "build=$(getprop ro.build.version.incremental)"
 echo "active=$(getprop sys.xiaomi_esim_h4.active)"
 echo "mount_ok=$(getprop sys.xiaomi_esim_h4.mount_ok)"
@@ -714,6 +797,9 @@ pm path io.github.jabe1122.esimh4probe
 pm path io.github.local.esimh4tester
 service list | grep -i euicc
 echo "sim_state=$(getprop gsm.sim.state)"
+if [ -f "$MODDIR/compat.apk" ]; then
+  CLASSPATH="$MODDIR/compat.apk" app_process /system/bin io.github.local.esimh4probe.Sim2Control modem-status 2>/dev/null || true
+fi
 ''')
 
 put('uninstall.sh', r'''#!/system/bin/sh
@@ -724,7 +810,7 @@ reset_property
 setprop sys.xiaomi_esim_h4.active 0
 setprop sys.xiaomi_esim_h4.mount_ok 0
 rm -f /data/adb/service.d/xiaomi-esim-h4-restore.sh
-rm -f "$STATE/lpa.sha256" "$STATE/umount_guard" "$STATE/tester_enabled" "$STATE/last_mount_mode"
+rm -f "$STATE/lpa.sha256" "$STATE/umount_guard" "$STATE/tester_enabled" "$STATE/last_mount_mode" "$STATE/isdr_se"
 clear_lpa_package_cache
 pm uninstall io.github.local.esimh4tester >/dev/null 2>&1
 pm uninstall io.github.jabe1122.esimh4probe >/dev/null 2>&1
@@ -739,7 +825,7 @@ shutil.copy2(PREBUILT_LPA, lpa_target)
 shutil.copy2(COMPAT_APK, MOD / 'compat.apk')
 shutil.copy2(TESTER_APK, MOD / 'tester.apk')
 
-zip_path = OUT / 'XiaomiEsimLPA-HyperOS4-v0.7.0.zip'
+zip_path = OUT / 'XiaomiEsimLPA-HyperOS4-v0.7.1.zip'
 with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
     for p in sorted(MOD.rglob('*')):
         if p.is_file():

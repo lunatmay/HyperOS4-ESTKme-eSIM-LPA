@@ -86,6 +86,7 @@ public final class MainActivity extends Activity {
     private LinearLayout btnManageEsim;
     private LinearLayout btnMobileNetwork;
     private LinearLayout btnLaunchTester;
+    private LinearLayout btnRestorePhysical;
 
     // 4. Segmented Feature Switch Rows
     private M3Ui.SwitchRow rowSystemEsim;
@@ -93,6 +94,7 @@ public final class MainActivity extends Activity {
     private M3Ui.SwitchRow rowLpaUriBridge;
     private M3Ui.SwitchRow rowRewriteText;
     private M3Ui.SwitchRow rowUmountGuard;
+    private M3Ui.SwitchRow rowEstkSe1;
     private M3Ui.SwitchRow rowTesterApp;
 
     @Override
@@ -453,6 +455,20 @@ public final class MainActivity extends Activity {
         secBtnRow.addView(btnLaunchTester);
         simCard.addView(secBtnRow);
 
+        btnRestorePhysical = M3Ui.createActionButton(
+                this,
+                palette,
+                M3Ui.ButtonStyle.TONAL,
+                R.drawable.ic_refresh_24,
+                "恢复 SIM2 物理通道（基带防呆修复）",
+                44,
+                this::confirmRestorePhysicalSim2);
+        LinearLayout.LayoutParams restorePhysLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        restorePhysLp.topMargin = M3Ui.dp(this, 8);
+        btnRestorePhysical.setLayoutParams(restorePhysLp);
+        simCard.addView(btnRestorePhysical);
+
         contentCol.addView(simCard);
 
         // 4. Core Runtime Switches (Zero-Root Instant Switches, Segmented 24dp/6dp Group)
@@ -505,6 +521,15 @@ public final class MainActivity extends Activity {
                 "同步 /data/app 系统更新层，彻底免疫内核 umount 导致的写卡闪退",
                 24f, 6f, 2);
         contentCol.addView(rowUmountGuard.card);
+
+        rowEstkSe1 = new M3Ui.SwitchRow(
+                this,
+                palette,
+                R.drawable.ic_sync_alt_24,
+                "eSTK.me 使用 SE1",
+                "关闭时使用 SE0（标准 ISD-R），开启后改为管理 SE1",
+                6f, 6f, 2);
+        contentCol.addView(rowEstkSe1.card);
 
         rowTesterApp = new M3Ui.SwitchRow(
                 this,
@@ -715,6 +740,72 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void confirmRestorePhysicalSim2() {
+        M3Ui.showM3Dialog(
+                this,
+                palette,
+                "恢复卡槽 2 物理通道",
+                "此操作将向高通基带下发原生物理选择指令（setEsimState(1) -> [PHYSICAL, PHYSICAL]），"
+                        + "用于解除国行机型 EFS 误切至内置空焊盘导致的 SIM2 失联（CARDSTATE_ABSENT）。\n\n"
+                        + "执行前请确认卡槽 2 已插入卡片，执行后将以实际 gsm.sim.state 状态为准。",
+                false,
+                "立即恢复",
+                this::triggerRestorePhysicalSim2,
+                "取消");
+    }
+
+    private void triggerRestorePhysicalSim2() {
+        setBusy(true);
+        IO_EXEC.execute(() -> {
+            Bundle res = ProbeInspector.callPhoneCtrl(MainActivity.this, "restore_physical_sim2", null);
+            boolean ok = res != null && res.getBoolean("ok", false);
+            String path = res != null ? res.getString("restore_path", "") : "";
+            int rc = res != null ? res.getInt("rc", -1) : -1;
+            if (!ok) {
+                try {
+                    java.lang.Process p = new ProcessBuilder("su", "-c", "sh " + ACTION_SCRIPT + " restore_physical")
+                            .redirectErrorStream(true)
+                            .start();
+                    final StringBuilder buf = new StringBuilder();
+                    Thread reader = new Thread(() -> buf.append(drainStreamQuietly(p.getInputStream())), "EsimH4-RestorePhys");
+                    reader.setDaemon(true);
+                    reader.start();
+                    if (p.waitFor(15, TimeUnit.SECONDS)) {
+                        try {
+                            reader.join(1000);
+                        } catch (InterruptedException ignored) {
+                        }
+                        if (p.exitValue() == 0 && buf.toString().contains("RESULT=RESTORE_PHYSICAL_OK")) {
+                            ok = true;
+                            path = "root_action_script";
+                            rc = 0;
+                        }
+                    } else {
+                        p.destroyForcibly();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                Thread.sleep(600);
+            } catch (InterruptedException ignored) {
+            }
+            final boolean finalOk = ok;
+            final String finalPath = path;
+            final int finalRc = rc;
+            runOnUiThread(() -> {
+                setBusy(false);
+                String gsmState = ProbeInspector.getProp("gsm.sim.state", "");
+                if (finalOk) {
+                    showSnack("已下发物理 SIM2 恢复指令（" + finalPath + "，gsm.sim.state=" + gsmState + "）");
+                } else {
+                    showSnack("物理 SIM2 恢复失败（rc=" + finalRc + "），请确认电话 Hook 或 Root 权限");
+                }
+                refreshDashboard();
+            });
+        });
+    }
+
     private void triggerReprobeSim2() {
         setBusy(true);
         IO_EXEC.execute(() -> {
@@ -754,6 +845,7 @@ public final class MainActivity extends Activity {
         bindRowClick(rowLpaUriBridge, null);
         bindRowClick(rowRewriteText, "请先启用桥接服务并确认电话框架 Hook 已生效");
         bindRowClick(rowUmountGuard, "需 LPA 系统特权挂载生效后方可切换双层驻留保护");
+        bindRowClick(rowEstkSe1, "请先开启上方主桥接服务开关");
         bindRowClick(rowTesterApp, "请先开启上方主桥接服务开关");
 
         switchMasterMode.setOnCheckedChangeListener((btn, isChecked) -> {
@@ -866,6 +958,22 @@ public final class MainActivity extends Activity {
                         showSnack(isChecked
                                 ? "已开启内核 umount 卸载免疫（系统更新层已同步）"
                                 : "已剥离 /data/app 更新层，回退至纯 Overlay 挂载");
+                        refreshDashboard();
+                    });
+        });
+
+        rowEstkSe1.toggle.setOnCheckedChangeListener((btn, isChecked) -> {
+            if (bindingUi) return;
+            rowEstkSe1.refreshIconTint(isChecked);
+            runRootSwitchAction(
+                    rowEstkSe1.toggle,
+                    rowEstkSe1,
+                    isChecked,
+                    new String[]{"isdr_se", isChecked ? "se1" : "auto"},
+                    output -> {
+                        showInfoDialog(
+                                isChecked ? "已切换到 SE1" : "已切换回 SE0",
+                                "新开启的 eSIM 通道会立即使用所选 SE。系统设置里的 EID 和配置列表有缓存，请重启手机后再管理配置。");
                         refreshDashboard();
                     });
         });
@@ -1203,9 +1311,14 @@ public final class MainActivity extends Activity {
             }
 
             // 2. Bind Conditional Actionable Alert Banner
-            if (moduleActive && !lpaPrivMounted) {
+            boolean modemMismatch = r.optBoolean("modemMismatch", false);
+            if (modemMismatch) {
                 cardAlertBanner.setVisibility(View.VISIBLE);
-                tvAlertMessage.setText("LPA 系统特权挂载未生效：KernelSU / SukiSU 用户请确认已安装并启用 Hybrid Mount 或 meta-overlayfs 元模块（澎湃 OS 4 原厂多层 Overlay 分区不建议使用 Magic Mount-rs），重启手机后生效。");
+                tvAlertMessage.setText("检测到高通基带 EFS 当前停留在内置 eSIM 通道（state=0 / [PHYSICAL, ESIM]），"
+                        + "可能导致物理卡槽 2 报 ABSENT 失联。请点击下方「恢复 SIM2 物理通道」一键切回物理卡槽。");
+            } else if (moduleActive && !lpaPrivMounted) {
+                cardAlertBanner.setVisibility(View.VISIBLE);
+                tvAlertMessage.setText("LPA 系统特权挂载未生效：KernelSU / SukiSU 用户请确认已安装并启用 Hybrid Mount、meta-overlayfs 或 NoMount 元模块（澎湃 OS 4 原厂多层 Overlay 分区不建议使用 Magic Mount-rs），重启手机后生效。");
             } else if (moduleActive && !phoneHook) {
                 cardAlertBanner.setVisibility(View.VISIBLE);
                 tvAlertMessage.setText("未检测到电话框架 Hook 响应：请在 LSPosed 管理器中启用「HYPEROS4实体ESIM桥接」，勾选作用域 com.android.phone 与 com.miui.euicc 后重启手机。");
@@ -1278,6 +1391,13 @@ public final class MainActivity extends Activity {
                 subUmount = "等待 LPA 特权挂载生效后自动同步系统更新层";
             }
             rowUmountGuard.setRowState(lpaUpdatedSys, moduleActive && lpaPrivMounted, subUmount);
+
+            boolean se1 = "se1".equals(EuiccCardReader.isdrSePref());
+            rowEstkSe1.setRowState(
+                    se1,
+                    moduleActive,
+                    se1 ? "当前管理 SE1 · 关闭后切回 SE0（标准 ISD-R）"
+                        : "当前管理 SE0（标准 ISD-R）· 开启后改为管理 SE1");
 
             rowTesterApp.setRowState(
                     testerInstalled,

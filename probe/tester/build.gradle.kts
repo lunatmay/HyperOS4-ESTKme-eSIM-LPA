@@ -6,8 +6,8 @@ android {
         applicationId = "io.github.local.esimh4tester"
         minSdk = 33
         targetSdk = 35
-        versionCode = 700
-        versionName = "0.7.0"
+        versionCode = 701
+        versionName = "0.7.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

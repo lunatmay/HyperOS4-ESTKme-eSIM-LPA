@@ -36,6 +36,15 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0"
 
+      - name: Run shell script & modem deadlock simulation tests
+        run: |
+          python3 tests/sim/test_shell_scripts.py
+          mkdir -p /tmp/modem-sim-classes
+          javac -d /tmp/modem-sim-classes \
+            $(find tests/sim -name '*.java') \
+            probe/app/src/main/java/io/github/local/esimh4probe/ModemSimTypeGuard.java
+          java -cp /tmp/modem-sim-classes io.github.local.esimh4probe.ModemDeadlockSimulationTest
+
       - name: Build compat & tester APKs
         run: gradle -p probe clean assembleDebug --no-daemon
 

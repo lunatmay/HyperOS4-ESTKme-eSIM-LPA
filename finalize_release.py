@@ -8,12 +8,12 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 base = Path(__file__).resolve().parent
-parser = argparse.ArgumentParser(description='Finalize Xiaomi HyperOS 4 removable eSIM release (v0.7.0)')
+parser = argparse.ArgumentParser(description='Finalize Xiaomi HyperOS 4 removable eSIM release (v0.7.1)')
 parser.add_argument('--output-dir', type=Path, default=base.parents[1] / 'outputs')
 out = parser.parse_args().output_dir.resolve()
 apk = base / 'probe/app/build/outputs/apk/debug/app-debug.apk'
 tester_apk = base / 'probe/tester/build/outputs/apk/debug/tester-debug.apk'
-module = out / 'XiaomiEsimLPA-HyperOS4-v0.7.0.zip'
+module = out / 'XiaomiEsimLPA-HyperOS4-v0.7.1.zip'
 original_sha = '9daa20d489168264109d68532d27857a9eef7d7ce72199c565afb6b96d2e6b4f'
 sha = lambda data: hashlib.sha256(data).hexdigest()
 
@@ -29,8 +29,8 @@ with zipfile.ZipFile(module) as z:
     assert 'lpa.apk' not in z.namelist()
     mod_prop = z.read('module.prop')
     assert b'author=Local HyperOS 4 eSIM Adaptation\n' in mod_prop
-    assert b'version=v0.7.0\n' in mod_prop
-    assert b'versionCode=700\n' in mod_prop
+    assert b'version=v0.7.1\n' in mod_prop
+    assert b'versionCode=701\n' in mod_prop
     assert z.read('compat.apk') == apk.read_bytes()
     assert z.read('tester.apk') == tester_apk.read_bytes()
     assert sha(z.read('system/product/priv-app/MIUIEsimLPA/MIUIEsimLPA.apk')) == original_sha
@@ -67,9 +67,9 @@ if (base / 'final-restored-list.xml').exists():
     )
     assert values('rename-original.xml', 'dialog_input_area') == ['RedteaGO']
 
-release_apk = out / 'Xiaomi-eSIM-Compat-v0.7.0.apk'
+release_apk = out / 'Xiaomi-eSIM-Compat-v0.7.1.apk'
 shutil.copy2(apk, release_apk)
-release_tester_apk = out / 'Xiaomi-eSIM-Tester-v0.7.0.apk'
+release_tester_apk = out / 'Xiaomi-eSIM-Tester-v0.7.1.apk'
 shutil.copy2(tester_apk, release_tester_apk)
 
 readme_out = out / 'README.md'
@@ -78,13 +78,16 @@ shutil.copy2(base / 'README.md', readme_out)
 user_guide_cn = out / '小米eSIM模块-使用说明.md'
 user_guide_text = '''# 小米 HyperOS 4 实体可插拔 eSIM 适配模块（Xiaomi eSIM LPA - HyperOS 4）
 
-版本：0.7.0（`versionCode=700`）。
+版本：0.7.1（`versionCode=701`）。
 
 面向搭载 **小米澎湃 HyperOS 4（Android 15 / 16 / 17，SDK 35+）** 的小米 / REDMI 双实体 SIM 卡机型（涵盖国行 ROM 及 **国行硬件刷欧版 EEA / 国际版 ROM** 场景），支持将插入 **物理卡槽 2（SIM2）** 的 **ESTKme** 以及各类符合 GSMA SGP.22 标准的 **EasyEUICC 兼容可插拔实体 eSIM 卡（小白卡、携程/JoyTel 白卡、9eSIM、Xesim、5ber 等，含零套餐全新空白卡）** 桥接至原版未修改的小米系统原生 LPA（`MIUIEsimLPA.apk` v4.1.0.1）。
 
 ---
 
-## 核心功能与 `v0.7.0` 升级亮点
+## 核心功能与 `v0.7.1` 升级亮点
+
+- **高通基带 EFS 物理卡槽 2 防锁死守卫与自愈（`v0.7.1` 融合 PR #9 + PR #4，修复 Issue #8）**：新增 `ModemSimTypeGuard`，开机自动检测基带 EFS 是否误停留在内置 eSIM 空焊盘（`state=0`）并自动切回 `[PHYSICAL, PHYSICAL]`；拦截热拔卡绕过路径 `QcMiuiEsimManager*.setEsimStateEx(0)` 并自动暂停 `is_enable_esim_for_user`；新增 5 秒跨线程恢复放行窗口、App 内一键「恢复 SIM2 物理通道」按钮，且关闭/禁用/卸载模块前自动先恢复物理卡槽 2。
+- **多厂商 ISD-R AID 回退与 eSTK.me SE1 切换（`v0.7.1` 融合 PR #4）**：在 RIL/OMAPI 通道支持 eSTK.me（SE0/SE1/AUX）、5ber、Xesim、eSIM.me 厂商 AID 自动回退探测，并在控制面板新增「eSTK.me 使用 SE1」开关。
 
 - **主板板载 eUICC 硬件实测替代包名拦截（`v0.7.0` 新增，兼容 EEA / 国际版 ROM）**：`customize.sh` 不再仅凭系统存在 `com.miui.euicc` 就中止安装，改为通过 `Sim2Control builtin` 实测是否存在不可移除的板载 eUICC 芯片及有效板载 EID；国行硬件刷欧版 EEA / 国际版 ROM 可直接同路径覆盖挂载 `v4.1.0.1`。
 - **LPA 版本精准校验与缓存自动清理（`v0.7.0` 新增）**：`post-fs-data.sh` 在 `on <-> off` 模式切换及卸载时自动清理 `/data/system/package_cache` 中 `MIUIEsimLPA*` 缓存，防止从欧版 `5.1.2.1` 降级/恢复出现资源缓存错乱；`action.sh` / `service.sh` / `ProbeInspector` 同步校验 `versionCode=4101`，避免误把未覆盖的欧版原生 LPA 当作生效状态。
@@ -112,7 +115,7 @@ user_guide_text = '''# 小米 HyperOS 4 实体可插拔 eSIM 适配模块（Xiao
 
 ## 安装、升级与日常开关说明
 
-1. **刷入模块**：在已就绪的 Magisk / KernelSU / SukiSU / APatch 管理器中刷入 `XiaomiEsimLPA-HyperOS4-v0.7.0.zip` 并重启（全新安装默认 `MODE=off`，从旧版升级自动保留原有开关状态并同步最新组件）。
+1. **刷入模块**：在已就绪的 Magisk / KernelSU / SukiSU / APatch 管理器中刷入 `XiaomiEsimLPA-HyperOS4-v0.7.1.zip` 并重启（全新安装默认 `MODE=off`，从旧版升级自动保留原有开关状态并同步最新组件）。
 2. **启用 LSPosed 作用域**：在 LSPosed 管理器中启用 **HYPEROS4实体ESIM桥接**（包名：`io.github.jabe1122.esimh4probe`），勾选作用域 **`com.android.phone`** 与 **`com.miui.euicc`**。
 3. **开启桥接服务**：将可插拔实体 eSIM 卡放入 **物理卡槽 2（SIM2）**，打开桌面 **「HYPEROS4实体ESIM桥接」** 开启顶部主开关（或在 Root 管理器点击模块「操作 Action」），首次开启按提示重启手机即可。
 4. **日常管理**：
@@ -141,7 +144,7 @@ python finalize_release.py
 '''
 user_guide_cn.write_text(user_guide_text.replace('\r\n', '\n'), encoding='utf-8', newline='\n')
 
-source = out / 'XiaomiEsimLPA-HyperOS4-source-v0.7.0.zip'
+source = out / 'XiaomiEsimLPA-HyperOS4-source-v0.7.1.zip'
 with zipfile.ZipFile(source, 'w', zipfile.ZIP_DEFLATED) as z:
     z.write(base / 'build_module.py', 'build_module.py')
     z.write(base / 'finalize_release.py', 'finalize_release.py')
@@ -162,11 +165,11 @@ with zipfile.ZipFile(source) as z:
     assert z.testzip() is None
     assert not any('upstream' in n.lower() for n in z.namelist())
     assert z.read('README.md') == (base / 'README.md').read_bytes()
-    assert b'0.7.0' in z.read('USER_GUIDE_CN.md')
+    assert b'0.7.1' in z.read('USER_GUIDE_CN.md')
 
 report = {
-    'version': '0.7.0',
-    'versionCode': 700,
+    'version': '0.7.1',
+    'versionCode': 701,
     'date': '2026-11-11',
     'device': 'bixi / myron (multi-device HyperOS 4)',
     'build': 'OS4.0.0.11.XOHCNXM / OS4.0.6.0.XPMCNXM',
@@ -231,6 +234,6 @@ files = [
     out / '验证结果.json',
 ]
 (out / 'SHA256SUMS.txt').write_text(''.join(f'{sha(p.read_bytes())}  {p.name}\n' for p in files), encoding='utf-8')
-print('Release v0.7.0 validation passed; upstream removed; source excludes build caches and signing keys.')
+print('Release v0.7.1 validation passed; upstream removed; source excludes build caches and signing keys.')
 for p in files[:4]:
     print(p.name, p.stat().st_size)

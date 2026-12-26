@@ -1,7 +1,7 @@
 # 小米 HyperOS 4 可插拔实体 eSIM（ESTKme / 小白卡 / 9eSIM 等）系统级适配与桥接方案
-# HyperOS 4 Removable Physical eSIM (ESTKme / EasyEUICC-Compatible) Adaptation (`v0.7.0`)
+# HyperOS 4 Removable Physical eSIM (ESTKme / EasyEUICC-Compatible) Adaptation (`v0.7.1`)
 
-[![Version](https://img.shields.io/badge/Version-v0.7.0-brightgreen.svg)]()
+[![Version](https://img.shields.io/badge/Version-v0.7.1-brightgreen.svg)]()
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Platform-HyperOS%204%20%7C%20Android%2015--17%20(SDK%2035%2B)-green.svg)]()
 [![Hardware](https://img.shields.io/badge/SIM2-ESTKme%20%7C%20Xiaobai%20%7C%209eSIM%20%7C%20Xesim-orange.svg)]()
@@ -12,7 +12,7 @@
 ## 目录 / Table of Contents
 
 - [中文说明文档](#中文说明文档)
-  - [项目概览与 v0.7.0 更新亮点](#项目概览与-v070-更新亮点)
+  - [项目概览与 v0.7.1 更新亮点](#项目概览与-v071-更新亮点)
   - [⚠️ KernelSU / SukiSU 用户必读：元模块选型与 umount 免疫机制](#️-kernelsu--sukisu-用户必读元模块选型与-umount-免疫机制)
   - [Material 3 控制中心与 7 项功能开关说明](#material-3-控制中心与-7-项功能开关说明)
   - [实体 eSIM 卡适配核心原理](#实体-esim-卡适配核心原理)
@@ -25,7 +25,7 @@
   - [安全须知与免责声明](#安全须知与免责声明)
   - [开源协议与参与贡献](#开源协议与参与贡献)
 - [English Documentation](#english-documentation)
-  - [Overview & What's New in v0.7.0](#overview--whats-new-in-v070)
+  - [Overview & What's New in v0.7.1](#overview--whats-new-in-v071)
   - [⚠️ KernelSU / SukiSU Metamodule Selection & umount Immunity](#️-kernelsu--sukisu-metamodule-selection--umount-immunity)
   - [Material Design 3 Control Panel & Feature Switches](#material-design-3-control-panel--feature-switches)
   - [Core Adaptation Principles](#core-adaptation-principles)
@@ -39,9 +39,17 @@
 
 # 中文说明文档
 
-## 项目概览与 `v0.7.0` 更新亮点
+## 项目概览与 `v0.7.1` 更新亮点
 
-**小米 HyperOS 4 可插拔实体 eSIM 适配与桥接方案（`v0.7.0`）** 是一套面向 Xiaomi / REDMI 澎湃 HyperOS 4（Android 15 / 16 / 17，API 35+）的开源系统级兼容层与桥接模块，专门解决各类符合 **GSMA SGP.22 标准的可插拔实体 eUICC 卡**（支持 EasyEUICC 的 **ESTKme、小白卡、携程/JoyTel 白卡、9eSIM、Xesim、5ber** 等，含零套餐全新空白卡）在国行双实体卡槽小米/红米机型（涵盖国行 ROM 及 **国行硬件刷欧版 EEA / 国际版 ROM** 场景）上无法直接使用小米官方系统原生 LPA 写卡与管理套餐的难题。
+**小米 HyperOS 4 可插拔实体 eSIM 适配与桥接方案（`v0.7.1`）** 是一套面向 Xiaomi / REDMI 澎湃 HyperOS 4（Android 15 / 16 / 17，API 35+）的开源系统级兼容层与桥接模块，专门解决各类符合 **GSMA SGP.22 标准的可插拔实体 eUICC 卡**（支持 EasyEUICC 的 **ESTKme、小白卡、携程/JoyTel 白卡、9eSIM、Xesim、5ber** 等，含零套餐全新空白卡）在国行双实体卡槽小米/红米机型（涵盖国行 ROM 及 **国行硬件刷欧版 EEA / 国际版 ROM** 场景）上无法直接使用小米官方系统原生 LPA 写卡与管理套餐的难题。
+
+### `v0.7.1` 核心升级内容（融合 PR #4 + PR #9，修复 Issue #8）
+1. **高通基带 EFS 物理卡槽 2 防锁死守卫与自愈（`ModemSimTypeGuard`）**：
+   - 开机自动检测高通底层 `getCurrentSimType`，若 EFS 通道误锁在板载空焊盘（`state=0` / `[PHYSICAL, ESIM]`），自动通过 5 秒跨线程恢复放行窗口切回 `[PHYSICAL, PHYSICAL]`；
+   - 拦截热拔卡绕过路径 `QcMiuiEsimManager*.setEsimStateEx(0)`，拔卡时自动暂存暂停 `is_enable_esim_for_user` 并在卡片插回后恢复；
+   - App 内置「恢复 SIM2 物理通道」一键救卡按钮与失配横幅提醒，并在关闭/禁用/卸载模块前强制恢复物理 SIM2 通道。
+2. **多厂商 ISD-R AID 回退与 eSTK.me SE1 切换**：
+   - RIL 与 OMAPI 通道自动回退探测 eSTK.me（SE0/SE1/AUX）、5ber、Xesim、eSIM.me 厂商 AID；控制中心新增「eSTK.me 使用 SE1」切换开关。
 
 ### `v0.7.0` 核心升级内容
 1. **主板板载 eUICC 硬件实测替代包名拦截（原生兼容 EEA / 国际版 ROM）**：
@@ -213,9 +221,16 @@ python finalize_release.py
 
 # English Documentation
 
-## Overview & What's New in `v0.7.0`
+## Overview & What's New in `v0.7.1`
 
-**HyperOS 4 Removable Physical eSIM Adaptation (`v0.7.0`)** is a clean-room system compatibility and bridging module for Xiaomi and REDMI smartphones running **Xiaomi HyperOS 4 (Android 15 / 16 / 17, SDK 35+)** (supporting both China ROM and **EEA/Global ROM on CN dual-SIM hardware**). It bridges **GSMA SGP.22 removable eUICC cards** in **physical SIM Slot 2** (**ESTKme, Xiaobai, Ctrip/JoyTel, 9eSIM, Xesim, 5ber**, including brand-new zero-profile cards) directly to Xiaomi's unmodified stock LPA (`MIUIEsimLPA.apk` v4.1.0.1).
+**HyperOS 4 Removable Physical eSIM Adaptation (`v0.7.1`)** is a clean-room system compatibility and bridging module for Xiaomi and REDMI smartphones running **Xiaomi HyperOS 4 (Android 15 / 16 / 17, SDK 35+)** (supporting both China ROM and **EEA/Global ROM on CN dual-SIM hardware**). It bridges **GSMA SGP.22 removable eUICC cards** in **physical SIM Slot 2** (**ESTKme, Xiaobai, Ctrip/JoyTel, 9eSIM, Xesim, 5ber**, including brand-new zero-profile cards) directly to Xiaomi's unmodified stock LPA (`MIUIEsimLPA.apk` v4.1.0.1).
+
+### Highlights in `v0.7.1` (Integrates PR #4 + PR #9, Fixes Issue #8)
+1. **QTI Modem EFS Physical SIM2 Guard & Deadlock Self-Healing (`ModemSimTypeGuard`)**:
+   - Auto-detects QTI modem EFS locked to built-in eSIM (`state=0` / `[PHYSICAL, ESIM]`) on startup and restores `[PHYSICAL, PHYSICAL]` via a 5-second cross-thread bypass window;
+   - Blocks hot-removal bypass `QcMiuiEsimManager*.setEsimStateEx(0)`, suspends `is_enable_esim_for_user` while SIM2 is absent, adds a one-tap "Restore SIM2 Physical Channel" button in the app, and enforces physical channel recovery before disable/uninstall.
+2. **Multi-Vendor ISD-R AID Fallback & eSTK.me SE1 Toggle**:
+   - Falls back across eSTK.me (SE0/SE1/AUX), 5ber, Xesim, and eSIM.me vendor ISD-R AIDs on both RIL and OMAPI paths, and adds an eSTK.me SE1 toggle switch in the UI.
 
 ### Highlights in `v0.7.0`
 1. **Hardware Onboard-eUICC Probe (EEA / Global ROM on CN Hardware Support)**:

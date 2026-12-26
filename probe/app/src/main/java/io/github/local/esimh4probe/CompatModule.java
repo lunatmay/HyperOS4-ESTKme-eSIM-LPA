@@ -70,6 +70,12 @@ public final class CompatModule extends XposedModule {
     private static final ThreadLocal<Boolean> IN_GET_CARDS = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final ThreadLocal<Boolean> IN_DIRECT_RIL = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final ThreadLocal<Boolean> IN_RAW_PORT_CHECK = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static volatile ClassLoader phoneClassLoader = null;
+    private static final ExecutorService MODEM_GUARD_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "EsimH4-ModemGuard");
+        t.setDaemon(true);
+        return t;
+    });
     private static final Method CURRENT_APP_METHOD;
 
     static {
@@ -144,10 +150,54 @@ public final class CompatModule extends XposedModule {
         return null;
     }
 
+    private static Object defaultReturn(Class<?> type) {
+        if (type == boolean.class) return Boolean.FALSE;
+        if (type == byte.class) return (byte) 0;
+        if (type == short.class) return (short) 0;
+        if (type == char.class) return '\0';
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == float.class) return 0f;
+        if (type == double.class) return 0d;
+        return null;
+    }
+
+    private static void scheduleModemStartupReconcile(Context ctx, ClassLoader loader) {
+        if (ctx == null || loader == null) return;
+        Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        MODEM_GUARD_EXEC.execute(() -> {
+            try {
+                ModemSimTypeGuard.ModemBackend backend = ModemSimTypeGuard.createPhoneBackend(appCtx, loader);
+                ModemSimTypeGuard.reconcileOnStartup(backend);
+            } catch (Throwable t) {
+                Log.w(TAG, "Modem startup reconcile skipped: " + t.getClass().getSimpleName());
+            }
+        });
+    }
+
     private static int applySim2EsimSwitch(Context ctx, boolean enableSim2) {
         if (ctx == null) return -1;
         long token = Binder.clearCallingIdentity();
         try {
+            ModemSimTypeGuard.ModemBackend modemBackend = phoneClassLoader != null
+                    ? ModemSimTypeGuard.createPhoneBackend(ctx, phoneClassLoader)
+                    : null;
+            // 若检测到高通基带 EFS 误锁在内置 eSIM 空焊盘（state=0），无论开/关先自愈切回物理 SIM2
+            if (modemBackend != null && ModemSimTypeGuard.isModemLockedToEsim(modemBackend.queryCurrentSimType())) {
+                ModemSimTypeGuard.forceRestorePhysicalSim2(modemBackend, enableSim2 ? "switch_on_heal" : "switch_off_heal");
+            }
+            TelephonyManager tm = ctx.getSystemService(TelephonyManager.class);
+            int sim2State = tm != null ? tm.getSimState(1) : TelephonyManager.SIM_STATE_UNKNOWN;
+            // 拔卡保护：SIM2 不在位时禁止触发开启切换，关闭时仅安全归零设置
+            if (sim2State == TelephonyManager.SIM_STATE_ABSENT) {
+                if (!enableSim2) {
+                    Settings.Secure.putInt(ctx.getContentResolver(), CardTypeGuard.KEY_ENABLE_ESIM, 0);
+                    ctx.getContentResolver().notifyChange(Settings.Secure.getUriFor(CardTypeGuard.KEY_ENABLE_ESIM), null);
+                    return 0;
+                }
+                Log.w(TAG, "eSIM switch rejected: SIM2 is ABSENT; refusing state change after card removal");
+                return -1;
+            }
             if (!CardTypeGuard.isEuiccForSwitch(ctx)) {
                 if (!enableSim2) {
                     Settings.Secure.putInt(ctx.getContentResolver(), CardTypeGuard.KEY_ENABLE_ESIM, 0);
@@ -311,6 +361,7 @@ public final class CompatModule extends XposedModule {
     }
 
     private void installPhoneHooks(ClassLoader loader) throws Exception {
+        phoneClassLoader = loader;
         Class<?> baseClass = loader.loadClass("com.android.phone.MiuiEsimManagerBase");
         Field mContextField = null;
         try {
@@ -320,11 +371,27 @@ public final class CompatModule extends XposedModule {
         }
         final Field phoneCtxField = mContextField;
 
+        CardTypeGuard.setPhysicalRestorer(reason -> {
+            Context ctx = resolvePhoneContext(phoneCtxField);
+            if (ctx == null || phoneClassLoader == null) return -1;
+            try {
+                ModemSimTypeGuard.ModemBackend backend =
+                        ModemSimTypeGuard.createPhoneBackend(ctx, phoneClassLoader);
+                ModemSimTypeGuard.RestoreResult res =
+                        ModemSimTypeGuard.forceRestorePhysicalSim2(backend, reason);
+                return res.ok ? 0 : res.rc;
+            } catch (Throwable t) {
+                Log.w(TAG, "CardTypeGuard physical restore failed: " + t.getClass().getSimpleName());
+                return -1;
+            }
+        });
+
         hook(Instrumentation.class.getDeclaredMethod("callApplicationOnCreate", Application.class)).intercept(chain -> {
             Object result = chain.proceed();
             Application app = (Application) chain.getArg(0);
             if (app != null && "com.android.phone".equals(app.getPackageName())) {
                 try {
+                    scheduleModemStartupReconcile(app, loader);
                     CardTypeGuard.start(app);
                 } catch (Throwable e) {
                     Log.e(TAG, "SIM2 observer unavailable", e);
@@ -336,6 +403,7 @@ public final class CompatModule extends XposedModule {
         Application existingApp = currentApp();
         if (existingApp != null && "com.android.phone".equals(existingApp.getPackageName())) {
             try {
+                scheduleModemStartupReconcile(existingApp, loader);
                 CardTypeGuard.start(existingApp);
             } catch (Throwable ignored) {
             }
@@ -405,12 +473,12 @@ public final class CompatModule extends XposedModule {
                 }
                 String mName = method.getName();
                 if ("recoveryForInit".equals(mName) && method.getParameterCount() == 0) {
-                    hook(method).intercept(chain -> active() ? null : chain.proceed());
+                    hook(method).intercept(chain -> (active() && !ModemSimTypeGuard.isBypassActive()) ? null : chain.proceed());
                 } else if (("isEsimActive".equals(mName) || "isSupportEsim".equals(mName) || "isEsimEnabled".equals(mName))
                         && method.getParameterCount() == 0 && method.getReturnType() == boolean.class) {
                     final boolean checkActiveState = "isEsimActive".equals(mName);
                     hook(method).intercept(chain -> {
-                        if (!active()) return chain.proceed();
+                        if (!active() || ModemSimTypeGuard.isBypassActive()) return chain.proceed();
                         Context ctx = resolvePhoneContext(phoneCtxField);
                         if (ctx == null || !CardTypeGuard.isEuicc(ctx)) return false;
                         if (!checkActiveState) return true;
@@ -437,6 +505,9 @@ public final class CompatModule extends XposedModule {
                         && method.getParameterTypes()[0] == int.class
                         && method.getReturnType() == int.class) {
                     hook(method).intercept(chain -> {
+                        if (ModemSimTypeGuard.isBypassActive()) {
+                            return chain.proceed();
+                        }
                         if (!active()) return chain.proceed();
                         int state = (int) chain.getArg(0);
                         if (state != 0 && state != 1) return chain.proceed();
@@ -445,11 +516,47 @@ public final class CompatModule extends XposedModule {
                     });
                 } else if ("getEsimGPIOState".equals(mName) && method.getParameterCount() == 0) {
                     hook(method).intercept(chain -> {
-                        if (!active()) return chain.proceed();
+                        if (!active() || ModemSimTypeGuard.isBypassActive()) return chain.proceed();
                         Context ctx = resolvePhoneContext(phoneCtxField);
                         return ctx != null && Settings.Secure.getInt(ctx.getContentResolver(), CardTypeGuard.KEY_ENABLE_ESIM, 0) == 1 ? 0 : 1;
                     });
                 }
+            }
+        }
+
+        // Fail-safe for hot removal: Xiaomi's native code can call the QTI layer directly
+        // (QcMiuiEsimManager$QcAidlEsimInner.setEsimStateEx(0) -> setSimType([PHYSICAL, ESIM]))
+        // when SIM2 disappears while is_enable_esim_for_user=1, bypassing setEsimState. While the
+        // bridge is active, never let the modem switch SIM2 to the soldered eSIM.
+        String[] exClasses = {
+            "QcMiuiEsimManager",
+            "QcMiuiEsimManager$QcAidlEsimInner",
+            "QcMiuiEsimManagerEx",
+            "QcMiuiEsimManagerEx$QcAidlEsimInner"
+        };
+        for (String simpleName : exClasses) {
+            Class<?> type;
+            try {
+                type = loader.loadClass("com.android.phone." + simpleName);
+            } catch (ClassNotFoundException e) {
+                continue;
+            }
+            for (Method method : type.getDeclaredMethods()) {
+                if (!"setEsimStateEx".equals(method.getName())
+                        || method.getParameterCount() != 1
+                        || method.getParameterTypes()[0] != int.class
+                        || Modifier.isAbstract(method.getModifiers())
+                        || !hookedMethods.add(method)) {
+                    continue;
+                }
+                final Class<?> retType = method.getReturnType();
+                hook(method).intercept(chain -> {
+                    if (!active()) return chain.proceed();
+                    int state = (int) chain.getArg(0);
+                    if (state != 0) return chain.proceed();
+                    Log.w(TAG, "blocked native setEsimStateEx(0): soldered eSIM selection is isolated while SIM2 bridge is active");
+                    return defaultReturn(retType);
+                });
             }
         }
 
@@ -645,6 +752,23 @@ public final class CompatModule extends XposedModule {
                             }
                             out.putBoolean("carrier_bridge", CardTypeGuard.isCarrierBridgeEnabled());
                             out.putBoolean("rewrite_text", CardTypeGuard.isRewriteTextEnabled());
+                            if (ctx != null && phoneClassLoader != null) {
+                                ModemSimTypeGuard.inspect(ModemSimTypeGuard.createPhoneBackend(ctx, phoneClassLoader))
+                                        .writeToBundle(out);
+                            }
+                            return out;
+                        }
+                        if ("restore_physical_sim2".equals(subcmd) || "restore_physical".equals(subcmd)) {
+                            if (ctx == null || phoneClassLoader == null) {
+                                out.putBoolean("ok", false);
+                                out.putString("error", "phone_context_unavailable");
+                                return out;
+                            }
+                            ModemSimTypeGuard.ModemBackend backend =
+                                    ModemSimTypeGuard.createPhoneBackend(ctx, phoneClassLoader);
+                            ModemSimTypeGuard.RestoreResult res =
+                                    ModemSimTypeGuard.forceRestorePhysicalSim2(backend, "manual_ctrl");
+                            res.writeToBundle(out);
                             return out;
                         }
                         if ("set_esim_state".equals(subcmd)) {
@@ -1047,25 +1171,42 @@ public final class CompatModule extends XposedModule {
 
         hook(openChMethod).intercept(chain -> {
             if (!active() || IN_DIRECT_RIL.get() || (int) chain.getArg(0) != 1) return chain.proceed();
-            Object result = null;
-            try {
-                result = chain.proceed();
-            } catch (Throwable rilOpenErr) {
-                Log.w(TAG, "RIL open channel threw " + rilOpenErr.getClass().getSimpleName() + "; falling back to OMAPI");
-            }
-            if (result != null) {
-                int status = OmapiBridge.getResponseStatus(result);
-                if (status == EuiccCardReader.RIL_STATUS_NO_ERROR) {
-                    int chId = OmapiBridge.getResponseChannel(result);
-                    if (chId >= 0) {
-                        OmapiBridge.onRilOpen(chId);
-                        return result;
-                    }
-                } else if (status == EuiccCardReader.RIL_STATUS_NO_SUCH_ELEMENT) {
-                    return result;
+            String reqAid = (String) chain.getArg(1);
+            boolean isdr = EuiccCardReader.isStandardIsdrAid(reqAid);
+            String[] aids = isdr ? EuiccCardReader.isdrAidOrder() : new String[]{reqAid};
+            Object result = null;        // first non-NO_SUCH_ELEMENT failure, passed to OMAPI fallback
+            Object noSuchResult = null;  // last NO_SUCH_ELEMENT response
+            boolean otherFailure = false;
+            for (String aid : aids) {
+                Object r = null;
+                try {
+                    Object[] a = chain.getArgs().toArray();
+                    a[1] = aid;
+                    r = chain.proceed(a);
+                } catch (Throwable rilOpenErr) {
+                    Log.w(TAG, "RIL open channel threw " + rilOpenErr.getClass().getSimpleName() + "; trying next AID / OMAPI");
                 }
+                if (r != null) {
+                    int status = OmapiBridge.getResponseStatus(r);
+                    if (status == EuiccCardReader.RIL_STATUS_NO_ERROR) {
+                        int chId = OmapiBridge.getResponseChannel(r);
+                        if (chId >= 0) {
+                            OmapiBridge.onRilOpen(chId);
+                            if (isdr) EuiccCardReader.rememberIsdrAid(aid);
+                            return r;
+                        }
+                    } else if (status == EuiccCardReader.RIL_STATUS_NO_SUCH_ELEMENT) {
+                        noSuchResult = r;
+                        continue;
+                    }
+                }
+                otherFailure = true;
+                if (result == null) result = r;
             }
-            return OmapiBridge.openSafe((String) chain.getArg(1), (int) chain.getArg(2), result);
+            if (!otherFailure && noSuchResult != null) {
+                return noSuchResult;
+            }
+            return OmapiBridge.openSafe(reqAid, (int) chain.getArg(2), result);
         });
 
         final boolean closeReturnsBoolean = (closeChMethod.getReturnType() == boolean.class);
@@ -1375,7 +1516,31 @@ public final class CompatModule extends XposedModule {
             return sim2;
         }
 
+        /**
+         * Opens an OMAPI channel on SIM2. A request for the standard ISD-R AID also tries vendor
+         * ISD-R AIDs (eSTK.me, 5ber, ...); NoSuchElementException is thrown only if none exists.
+         */
         static synchronized Object open(String aid, int p2) throws Exception {
+            if (!EuiccCardReader.isStandardIsdrAid(aid)) {
+                return openExact(aid, p2);
+            }
+            Exception otherErr = null;
+            for (String candidate : EuiccCardReader.isdrAidOrder()) {
+                try {
+                    Object resp = openExact(candidate, p2);
+                    EuiccCardReader.rememberIsdrAid(candidate);
+                    return resp;
+                } catch (Exception e) {
+                    if (!(EuiccCardReader.unwrap(e) instanceof NoSuchElementException) && otherErr == null) {
+                        otherErr = e;
+                    }
+                }
+            }
+            if (otherErr != null) throw otherErr;
+            throw new NoSuchElementException("ISD-R AID not found on SIM2 via OMAPI (standard and vendor AIDs)");
+        }
+
+        private static Object openExact(String aid, int p2) throws Exception {
             Reader sim2 = getSim2Reader();
             Session session = sim2.openSession();
             Channel channel = null;

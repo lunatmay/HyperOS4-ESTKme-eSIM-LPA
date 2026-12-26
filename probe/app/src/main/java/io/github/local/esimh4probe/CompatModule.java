@@ -874,11 +874,11 @@ public final class CompatModule extends XposedModule {
 
     private void installLpaHooks(ClassLoader loader) throws Exception {
         Class<?> providerClass = loader.loadClass("com.miui.euicc.provider.XMEuiccProvider");
-        Class<?> simUtilClass = loader.loadClass("com.miui.euicc.profileassistant.util.SimCardUtil");
-        Method getSimUtilInst = simUtilClass.getDeclaredMethod("h");
-        Method getPortsMethod = simUtilClass.getDeclaredMethod("g", Context.class);
-        Method isPortActiveMethod = simUtilClass.getDeclaredMethod("t", Context.class, int.class);
-        Method syncNickSubInfoMethod = simUtilClass.getDeclaredMethod("y", String.class, String.class);
+        LpaDexResolver lpa = LpaDexResolver.resolve(loader);
+        Method getSimUtilInst = lpa.simUtilGetInstance;
+        Method getPortsMethod = lpa.simUtilGetPorts;
+        Method isPortActiveMethod = lpa.simUtilIsPortActive;
+        Method syncNickSubInfoMethod = lpa.simUtilSyncNickname;
 
         hook(providerClass.getDeclaredMethod("call", String.class, String.class, Bundle.class)).intercept(chain -> {
             if (!EuiccCardReader.PROBE_METHOD.equals(chain.getArg(0))) {
@@ -999,65 +999,63 @@ public final class CompatModule extends XposedModule {
         }
 
         try {
-            Class<?> mepHelperClass = loader.loadClass("g4.a");
-            hook(mepHelperClass.getDeclaredMethod("j", Context.class)).intercept(chain ->
-                    active() ? Boolean.FALSE : chain.proceed());
+            if (lpa.mepHelperIsMepMode != null) {
+                hook(lpa.mepHelperIsMepMode).intercept(chain ->
+                        active() ? Boolean.FALSE : chain.proceed());
+            }
         } catch (Throwable t) {
-            Log.w(TAG, "LPA g4.a MEP guard hook skipped: " + t.getClass().getSimpleName());
+            Log.w(TAG, "LPA MEP helper guard hook skipped: " + t.getClass().getSimpleName());
         }
 
         try {
-            Class<?> devUtilClass = loader.loadClass("v3.b");
-            hook(devUtilClass.getDeclaredMethod("b")).intercept(chain ->
-                    active() ? Boolean.FALSE : chain.proceed());
-            hook(devUtilClass.getDeclaredMethod("d")).intercept(chain ->
-                    active() ? Boolean.FALSE : chain.proceed());
+            if (lpa.deviceUtilHasMepFeature != null) {
+                hook(lpa.deviceUtilHasMepFeature).intercept(chain ->
+                        active() ? Boolean.FALSE : chain.proceed());
+            }
+            if (lpa.deviceUtilModemSupportsMep != null) {
+                hook(lpa.deviceUtilModemSupportsMep).intercept(chain ->
+                        active() ? Boolean.FALSE : chain.proceed());
+            }
         } catch (Throwable t) {
-            Log.w(TAG, "LPA v3.b MEP guard hook skipped: " + t.getClass().getSimpleName());
+            Log.w(TAG, "LPA DeviceUtil MEP guard hook skipped: " + t.getClass().getSimpleName());
         }
 
-        Method resolvedSaveEidMethod = null;
+        Method resolvedSaveEidMethod = lpa.eidCacheSave;
         try {
-            Class<?> q4b = loader.loadClass("q4.b");
-            Method saveMethod = q4b.getDeclaredMethod("q", String.class);
-            saveMethod.setAccessible(true);
-            resolvedSaveEidMethod = saveMethod;
-
-            Class<?> h3n = loader.loadClass("h3.n");
-            Method showEidDialogMethod = h3n.getDeclaredMethod("r", Context.class, String.class);
-            showEidDialogMethod.setAccessible(true);
-
-            final Method finalSaveMethod = resolvedSaveEidMethod;
-            hook(h3n.getDeclaredMethod("k", Context.class)).intercept(chain -> {
-                if (!active()) return chain.proceed();
-                Context ctx = (Context) chain.getArg(0);
-                OmapiBridge.setContext(ctx);
-                try {
-                    String eid = OmapiBridge.readEid(false);
-                    if (finalSaveMethod != null) {
-                        try {
-                            finalSaveMethod.invoke(null, eid);
-                        } catch (Throwable ignored) {
+            if (lpa.eidDialogShowFromContext != null && lpa.eidDialogShowWithEid != null) {
+                final Method showEidDialogMethod = lpa.eidDialogShowWithEid;
+                final Method finalSaveMethod = resolvedSaveEidMethod;
+                hook(lpa.eidDialogShowFromContext).intercept(chain -> {
+                    if (!active()) return chain.proceed();
+                    Context ctx = (Context) chain.getArg(0);
+                    OmapiBridge.setContext(ctx);
+                    try {
+                        String eid = OmapiBridge.readEid(false);
+                        if (finalSaveMethod != null) {
+                            try {
+                                finalSaveMethod.invoke(null, eid);
+                            } catch (Throwable ignored) {
+                            }
                         }
-                    }
-                    return showEidDialogMethod.invoke(null, ctx, eid);
-                } catch (Throwable e) {
-                    if (finalSaveMethod != null) {
-                        try {
-                            finalSaveMethod.invoke(null, new Object[]{null});
-                        } catch (Throwable ignored) {
+                        return showEidDialogMethod.invoke(null, ctx, eid);
+                    } catch (Throwable e) {
+                        if (finalSaveMethod != null) {
+                            try {
+                                finalSaveMethod.invoke(null, new Object[]{null});
+                            } catch (Throwable ignored) {
+                            }
                         }
+                        Toast.makeText(ctx, "卡槽2未检测到可用eSIM卡，无法读取EID", Toast.LENGTH_LONG).show();
+                        return null;
                     }
-                    Toast.makeText(ctx, "卡槽2未检测到可用eSIM卡，无法读取EID", Toast.LENGTH_LONG).show();
-                    return null;
-                }
-            });
+                });
+            }
         } catch (Throwable t) {
-            Log.w(TAG, "LPA EID dialog hook skipped (obfuscated class mismatch: q4.b/h3.n): " + t.getMessage());
+            Log.w(TAG, "LPA EID dialog hook skipped: " + t.getMessage());
         }
         final Method saveEidMethod = resolvedSaveEidMethod;
 
-        hook(simUtilClass.getDeclaredMethod("e", Context.class, int.class)).intercept(chain -> {
+        hook(lpa.simUtilGetEidForSlot).intercept(chain -> {
             int slotArg = (int) chain.getArg(1);
             if (!active() || (slotArg != 1 && slotArg >= 0)) return chain.proceed();
             Context ctx = (Context) chain.getArg(0);
@@ -1278,7 +1276,9 @@ public final class CompatModule extends XposedModule {
             Class<?> dpOpClass = loader.loadClass("com.miui.euicc.handlers.DpDownloadOperation");
             Field fCode = dpOpClass.getDeclaredField("i");
             fCode.setAccessible(true);
-            Method getAppCtx = loader.loadClass("com.miui.euicc.LpaApplication").getDeclaredMethod("b");
+            Method getAppCtx = lpa.lpaAppGetInstance != null
+                    ? lpa.lpaAppGetInstance
+                    : loader.loadClass("com.miui.euicc.LpaApplication").getDeclaredMethod("b");
             hook(dpOpClass.getDeclaredMethod("h")).intercept(chain -> {
                 if (!active()) return chain.proceed();
                 Object self = chain.getThisObject();
@@ -1338,9 +1338,11 @@ public final class CompatModule extends XposedModule {
                 Object profile = frag != null ? fProfile.get(frag) : null;
                 if (profile == null) return chain.proceed();
                 try {
-                    String iccid = (String) getProfileIccid.invoke(profile);
-                    Object utilInst = getSimUtilInst.invoke(null);
-                    syncNickSubInfoMethod.invoke(utilInst, nick, iccid);
+                    if (syncNickSubInfoMethod != null) {
+                        String iccid = (String) getProfileIccid.invoke(profile);
+                        Object utilInst = getSimUtilInst.invoke(null);
+                        syncNickSubInfoMethod.invoke(utilInst, nick, iccid);
+                    }
                 } catch (Throwable ignored) {
                 }
                 Object cb = apduCbCtor.newInstance(self, nick);

@@ -1382,15 +1382,21 @@ public final class MainActivity extends Activity {
                             : "已关闭 · 显示澎湃 OS 原厂默认 eSIM 开关提示文案");
 
             // 5. Bind Root / Component Switches
+            boolean lpaStockPreinstalled = r.optBoolean("lpaStockPreinstalled", false);
             String subUmount;
-            if (lpaUpdatedSys) {
+            if (lpaStockPreinstalled && lpaPrivMounted) {
+                subUmount = "系统原厂内置 LPA（如 EEA 5.1.2.1）直连生效，天然免疫内核 umount，无需更新层";
+            } else if (lpaUpdatedSys) {
                 subUmount = "已生效 · 系统特权 + /data/app 双层驻留，彻底免疫内核 umount 闪退";
             } else if (lpaPrivMounted) {
                 subUmount = "当前为纯 Overlay 挂载 · 开启后同步更新层以免疫 SukiSU 默认卸载";
             } else {
                 subUmount = "等待 LPA 特权挂载生效后自动同步系统更新层";
             }
-            rowUmountGuard.setRowState(lpaUpdatedSys, moduleActive && lpaPrivMounted, subUmount);
+            rowUmountGuard.setRowState(
+                    lpaStockPreinstalled ? false : lpaUpdatedSys,
+                    moduleActive && lpaPrivMounted && !lpaStockPreinstalled,
+                    subUmount);
 
             boolean se1 = "se1".equals(EuiccCardReader.isdrSePref());
             rowEstkSe1.setRowState(

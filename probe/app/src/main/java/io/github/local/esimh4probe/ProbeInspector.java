@@ -26,9 +26,9 @@ import org.json.JSONObject;
  * app_process CLI invocations remain lightweight and dependency-free).
  */
 public final class ProbeInspector {
-    static final String MODULE_VERSION = "v0.7.1";
-    static final int MODULE_VERSION_CODE = 701;
-    static final long TARGET_LPA_VERSION_CODE = 4101L;
+    static final String MODULE_VERSION = "v0.8.0";
+    static final int MODULE_VERSION_CODE = 800;
+    static final long BUNDLED_LPA_VERSION_CODE = 4101L;
     static final String TESTER_PKG = "io.github.local.esimh4tester";
     static final String LPA_PKG = "com.miui.euicc";
     static final Uri PHONE_CTRL_URI = Uri.parse("content://service-state");
@@ -181,7 +181,7 @@ public final class ProbeInspector {
             boolean lpaInstalled = false;
             boolean lpaSystemApp = false;
             boolean lpaUpdatedSystemApp = false;
-            boolean lpaVersionMatched = false;
+            boolean lpaStockPreinstalled = false;
             boolean lpaBindEuiccPerm = false;
             boolean lpaSePrivPerm = false;
             boolean lpaModifyPhonePerm = false;
@@ -190,10 +190,10 @@ public final class ProbeInspector {
                 PackageInfo pkgInfo = pm.getPackageInfo(LPA_PKG, 0);
                 lpaInstalled = true;
                 long lpaVerCode = pkgInfo.getLongVersionCode();
-                lpaVersionMatched = (lpaVerCode == TARGET_LPA_VERSION_CODE);
+                lpaStockPreinstalled = (lpaVerCode != BUNDLED_LPA_VERSION_CODE);
                 out.put("lpaVersion", pkgInfo.versionName);
                 out.put("lpaVersionCode", lpaVerCode);
-                out.put("lpaVersionMatched", lpaVersionMatched);
+                out.put("lpaStockPreinstalled", lpaStockPreinstalled);
                 ApplicationInfo appInfo = pkgInfo.applicationInfo != null
                         ? pkgInfo.applicationInfo
                         : pm.getApplicationInfo(LPA_PKG, 0);
@@ -212,7 +212,7 @@ public final class ProbeInspector {
                         == PackageManager.PERMISSION_GRANTED;
             } catch (Throwable ignored) {
             }
-            boolean lpaPrivMounted = lpaInstalled && lpaSystemApp && lpaBindEuiccPerm && lpaSePrivPerm && lpaVersionMatched;
+            boolean lpaPrivMounted = lpaInstalled && lpaSystemApp && lpaBindEuiccPerm && lpaSePrivPerm;
             out.put("lpaInstalled", lpaInstalled);
             out.put("lpaSystemApp", lpaSystemApp);
             out.put("lpaUpdatedSystemApp", lpaUpdatedSystemApp);
